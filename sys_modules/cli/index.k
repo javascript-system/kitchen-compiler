@@ -117,4 +117,14 @@ main module cli {
         res = __exposed.progress(current, total, width);
         deliver;
     }
+
+    recipe argv[Vector<String> res] {
+        res = __exposed.argv();
+        deliver;
+    }
+
+    recipe args[Vector<String> res] {
+        res = __exposed.args();
+        deliver;
+    }
 }
