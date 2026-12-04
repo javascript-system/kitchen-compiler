@@ -1,0 +1,6 @@
+cpp = "file.cpp"
+include = ["algorithm", "string", "vector"]
+expose = ["push", "pop", "length", "isEmpty", "clear", "insert", "remove", "removeValue", "unique", "extend", "truncate", "first", "last", "max", "min", "sum", "contains", "indexOf", "count", "reverse", "sort", "sortDesc", "sortBy", "isSorted", "binarySearch", "swap", "slice", "head", "tail", "copy", "concat", "join", "each", "filter", "any", "all", "countIf", "findIndex", "reduce", "fill", "range", "rangeBetween"]
+# Functions that resize their first argument. The compiler rejects calling them
+# on a container while a 'for' loop is iterating over that same container.
+mutates = ["push", "pop", "clear", "insert", "remove", "removeValue", "unique", "extend", "truncate"]
