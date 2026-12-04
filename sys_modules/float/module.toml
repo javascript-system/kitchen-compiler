@@ -1,0 +1,3 @@
+cpp = "file.cpp"
+include = ["cmath", "iomanip", "sstream", "string"]
+expose = ["toString", "toFixed", "roundTo", "truncate", "fraction", "isNaN", "isInfinite", "isFinite", "approxEqual", "toInt", "compare"]

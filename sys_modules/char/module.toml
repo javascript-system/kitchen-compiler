@@ -1,0 +1,3 @@
+cpp = "file.cpp"
+include = ["cctype", "string"]
+expose = ["isDigit", "isAlpha", "isAlnum", "isUpper", "isLower", "isSpace", "isPunct", "isHexDigit", "toUpper", "toLower", "toInt", "fromInt", "toString", "digitValue", "fromDigit"]

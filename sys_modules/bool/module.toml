@@ -1,0 +1,3 @@
+cpp = "file.cpp"
+include = ["algorithm", "cctype", "string"]
+expose = ["toString", "parse", "isBool", "toInt", "exclusive", "countTrue", "anyTrue", "allTrue"]

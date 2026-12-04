@@ -1,0 +1,16 @@
+[package]
+name = "kitchen-compiler"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.70"
+description = "Compiler for the Kitchen Lang programming language"
+
+[[bin]]
+name = "kc"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = true

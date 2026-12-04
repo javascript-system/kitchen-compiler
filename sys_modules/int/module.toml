@@ -1,0 +1,3 @@
+cpp = "file.cpp"
+include = ["algorithm", "cmath", "stdexcept", "string", "vector"]
+expose = ["toString", "toBase", "toHex", "toBin", "parseBase", "isEven", "isOdd", "ipow", "isqrt", "digits", "digitSum", "digitCount", "popcount", "bitLength", "compare"]

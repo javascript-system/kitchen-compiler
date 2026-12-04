@@ -1,0 +1,3 @@
+cpp = "file.cpp"
+include = ["iomanip", "sstream", "string"]
+expose = ["fnv1a", "djb2", "crc32", "sha256"]

@@ -1,0 +1,3 @@
+cpp = "file.cpp"
+include = ["algorithm", "cctype", "string", "vector"]
+expose = ["itoa", "ftoa", "parseInt", "parseFloat", "isInt", "isFloat", "toUpper", "toLower", "capitalize", "length", "isEmpty", "isBlank", "trim", "trimStart", "trimEnd", "contains", "startsWith", "endsWith", "indexOf", "lastIndexOf", "count", "replace", "replaceFirst", "removePrefix", "removeSuffix", "substr", "left", "right", "charAt", "times", "padLeft", "padRight", "center", "truncate", "split", "words", "splitLines", "chars", "fromChars", "reverse", "isPalindrome", "equalsIgnoreCase", "compare"]

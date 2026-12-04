@@ -1,0 +1,3 @@
+cpp = "file.cpp"
+include = ["cctype", "stdexcept", "string"]
+expose = ["base64Encode", "base64Decode", "hexEncode", "hexDecode", "urlEncode", "urlDecode"]

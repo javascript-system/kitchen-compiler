@@ -1,0 +1,3 @@
+cpp = "file.cpp"
+include = ["cstdio", "cstdlib", "iostream", "string", "thread"]
+expose = ["env", "hasEnv", "setEnv", "platform", "cpuCount", "run", "capture"]

@@ -1,0 +1,3 @@
+cpp = "file.cpp"
+include = ["chrono", "cstdio", "ctime"]
+expose = ["now", "monotonic", "elapsed", "sleep", "year", "month", "day", "hour", "minute", "second", "weekday", "dayOfYear", "isLeapYear", "daysInMonth", "make", "format", "formatUtc", "iso", "duration"]

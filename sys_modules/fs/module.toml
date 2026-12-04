@@ -1,0 +1,3 @@
+cpp = "file.cpp"
+include = ["algorithm", "filesystem", "fstream", "sstream", "string", "system_error", "vector"]
+expose = ["read", "readOr", "write", "append", "lines", "writeLines", "exists", "isFile", "isDir", "remove", "removeAll", "makeDir", "list", "size", "copy", "move", "name", "stem", "extension", "parent", "join", "absolute", "cwd", "tempDir"]

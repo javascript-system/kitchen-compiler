@@ -1,0 +1,3 @@
+cpp = "file.cpp"
+include = ["regex", "string", "vector"]
+expose = ["matches", "search", "find", "indexOfMatch", "findAll", "count", "groups", "replace", "replaceFirst", "split"]

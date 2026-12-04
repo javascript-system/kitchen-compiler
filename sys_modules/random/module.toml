@@ -1,0 +1,3 @@
+cpp = "file.cpp"
+include = ["algorithm", "random", "string", "vector"]
+expose = ["seed", "between", "unit", "decimal", "gaussian", "chance", "coin", "pick", "pickWeighted", "shuffle", "sample", "text", "hex", "uuid"]

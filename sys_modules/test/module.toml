@@ -1,0 +1,3 @@
+cpp = "file.cpp"
+include = ["cmath", "iostream", "string", "type_traits"]
+expose = ["check", "fail", "equal", "notEqual", "approx", "notice"]

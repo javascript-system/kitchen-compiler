@@ -1,0 +1,3 @@
+cpp = "file.cpp"
+include = ["algorithm", "string", "vector"]
+expose = ["length", "isEmpty", "first", "last", "sum", "min", "max", "contains", "indexOf", "count", "reverse", "sort", "sortDesc", "isSorted", "binarySearch", "swap", "fill", "rotate", "toVector", "reversed", "sorted", "slice", "equals", "join"]
