@@ -1,3 +1,9 @@
+#if defined(_WIN32)
+#include <stdlib.h>
+#elif defined(__APPLE__)
+#include <crt_externs.h>
+#endif
+
 namespace kc_sys_cli {
 
 void print(const kc::String& message) {
@@ -153,6 +159,53 @@ kc::String progress(long long current, long long total, long long width) {
     std::string bar = "[" + std::string(static_cast<std::size_t>(filled), '#') +
                       std::string(static_cast<std::size_t>(width - filled), '-') + "] " + std::to_string(percent) + "%";
     return kc::String(bar);
+}
+
+static std::vector<std::string> collectArgv() {
+    std::vector<std::string> out;
+#if defined(_WIN32)
+    for (int i = 0; i < __argc; ++i) out.push_back(__argv[i]);
+#elif defined(__APPLE__)
+    int argc = *_NSGetArgc();
+    char** argv = *_NSGetArgv();
+    for (int i = 0; i < argc; ++i) out.push_back(argv[i]);
+#elif defined(__linux__)
+    std::ifstream file("/proc/self/cmdline", std::ios::binary);
+    std::string raw((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    std::string current;
+    for (char c : raw) {
+        if (c == '\0') {
+            out.push_back(current);
+            current.clear();
+        } else {
+            current += c;
+        }
+    }
+    if (!current.empty()) out.push_back(current);
+#else
+    kc::fatal("cli::argv is not supported on this platform");
+#endif
+    return out;
+}
+
+static const std::vector<std::string>& cachedArgv() {
+    static const std::vector<std::string> cache = collectArgv();
+    return cache;
+}
+
+// Full argv, including the program name at index 0 (C convention).
+kc::Vector<kc::String> argv() {
+    kc::Vector<kc::String> result;
+    for (const std::string& arg : cachedArgv()) result.push_back(kc::String(arg));
+    return result;
+}
+
+// Arguments only, without the program name.
+kc::Vector<kc::String> args() {
+    kc::Vector<kc::String> result;
+    const std::vector<std::string>& all = cachedArgv();
+    for (std::size_t i = 1; i < all.size(); ++i) result.push_back(kc::String(all[i]));
+    return result;
 }
 
 }  // namespace kc_sys_cli
