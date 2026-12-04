@@ -107,7 +107,6 @@ main module array {
         res = __exposed.equals(a, b);
         deliver;
     }
-
     recipe join[String res] (Vector<auto>& items, String& separator = ", ") {
         res = __exposed.join(items, separator);
         deliver;
