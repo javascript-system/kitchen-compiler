@@ -1,3 +1,3 @@
 cpp = "file.cpp"
-include = ["cctype", "iostream", "sstream", "string"]
-expose = ["print", "println", "eprint", "eprintln", "input", "readLine", "readAll", "hasInput", "inputInt", "inputFloat", "confirm", "choose", "clear", "beep", "bold", "dim", "underline", "red", "green", "yellow", "blue", "magenta", "cyan", "gray", "progress"]
+include = ["cctype", "fstream", "iostream", "iterator", "sstream", "string", "vector"]
+expose = ["print", "println", "eprint", "eprintln", "input", "readLine", "readAll", "hasInput", "inputInt", "inputFloat", "confirm", "choose", "clear", "beep", "bold", "dim", "underline", "red", "green", "yellow", "blue", "magenta", "cyan", "gray", "progress", "argv", "args"]
