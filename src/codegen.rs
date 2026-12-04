@@ -147,13 +147,24 @@ String to_str(const std::array<T, N>& value) {
     return String(out);
 }
 
+struct Any;
+
+// Template on purpose: template argument deduction never applies implicit
+// conversions, so to_str(String) can't consider this overload by converting
+// String -> Any. A plain `to_str(const Any&)` made Any's constructor check
+// recurse into itself forever.
+template <class A, std::enable_if_t<std::is_same_v<A, Any>, int> = 0>
+String to_str(const A& value);
+
 struct Any {
     std::string text;
-    template <class T, class = decltype(to_str(std::declval<const T&>()))>
+    template <class T, std::enable_if_t<!std::is_same_v<std::decay_t<T>, Any>, int> = 0,
+              class = decltype(to_str(std::declval<const T&>()))>
     Any(const T& value) : text(to_str(value).data) {}
 };
 
-inline String to_str(const Any& value) { return String(value.text); }
+template <class A, std::enable_if_t<std::is_same_v<A, Any>, int>>
+String to_str(const A& value) { return String(value.text); }
 
 template <class... Ts>
 String to_str(const std::variant<Ts...>& value) {
