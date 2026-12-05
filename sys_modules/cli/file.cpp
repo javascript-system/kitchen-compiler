@@ -194,18 +194,17 @@ static const std::vector<std::string>& cachedArgv() {
 }
 
 // Full argv, including the program name at index 0 (C convention).
-kc::Vector<kc::String> argv() {
-    kc::Vector<kc::String> result;
+std::vector<kc::String> argv() {
+    std::vector<kc::String> result;
     for (const std::string& arg : cachedArgv()) result.push_back(kc::String(arg));
     return result;
 }
 
 // Arguments only, without the program name.
-kc::Vector<kc::String> args() {
-    kc::Vector<kc::String> result;
+std::vector<kc::String> args() {
+    std::vector<kc::String> result;
     const std::vector<std::string>& all = cachedArgv();
     for (std::size_t i = 1; i < all.size(); ++i) result.push_back(kc::String(all[i]));
     return result;
 }
-
 }  // namespace kc_sys_cli
