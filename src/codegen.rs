@@ -1154,8 +1154,19 @@ impl<'a> Gen<'a> {
             }
             StmtKind::Assign { target, value } => {
                 let target_text = self.expr(target);
-                let value_text = self.expr(value);
-                let value_text = self.checked(value, value_text);
+                // An array literal has no type of its own: build it with the type
+                // of the target so `x = [];` and `x = ["a"];` convert correctly.
+                let value_text = if let ExprKind::Array(items) = &value.kind {
+                    let rendered: Vec<String> = items.iter().map(|item| self.expr(item)).collect();
+                    format!(
+                        "std::decay_t<decltype({})>{{{}}}",
+                        target_text,
+                        rendered.join(", ")
+                    )
+                } else {
+                    let text = self.expr(value);
+                    self.checked(value, text)
+                };
                 self.flush_pre();
                 self.line(&format!("{} = {};", target_text, value_text));
             }
