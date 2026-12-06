@@ -1266,14 +1266,15 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_type(&mut self) -> PResult<TypeExpr> {
-        let span = self.span();
         let mut ty = self.type_base()?;
-        while self.eat(&Tok::Star) {
-            ty = TypeExpr {
-                kind: TypeKind::Ptr(Box::new(ty)),
-                is_ref: false,
-                span,
-            };
+        if self.at(&Tok::Star) {
+            let at = self.span();
+            return self.fail(
+                codes::NO_POINTERS,
+                at,
+                "Pointer types are not supported.",
+                "Use a reference type instead, e.g. 'Int& x'.",
+            );
         }
         if self.eat(&Tok::Amp) {
             ty.is_ref = true;
@@ -1579,14 +1580,26 @@ impl<'a> Parser<'a> {
             Tok::Minus => UnOp::Neg,
             Tok::Bang => UnOp::Not,
             Tok::BitNot => UnOp::BitNot,
-            Tok::Star => UnOp::Deref,
+            Tok::Star => {
+                return self.fail(
+                    codes::NO_POINTERS,
+                    span,
+                    "Pointer dereference ('*x') is not supported.",
+                    "Pointers were removed; use the variable directly or a reference ('Int& x').",
+                )
+            }
             Tok::Amp => {
                 if self.peek_at(1) == &Tok::Drop {
                     self.advance();
                     self.advance();
                     return Ok(Expr::new(ExprKind::DropFlag, span));
                 }
-                UnOp::Addr
+                return self.fail(
+                    codes::NO_POINTERS,
+                    span,
+                    "Address-of ('&x') is not supported.",
+                    "Pointers were removed; to share a variable declare a reference parameter ('Int& x').",
+                );
             }
             _ => return self.postfix(),
         };
