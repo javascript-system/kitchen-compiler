@@ -19,6 +19,7 @@ pub mod codes {
     pub const DUPLICATE_SETTING: &str = "E1021";
     pub const INVALID_USING: &str = "E1022";
     pub const DUPLICATE_ALIAS: &str = "E1023";
+    pub const NO_POINTERS: &str = "E1024";
     pub const DUPLICATE_DEFINITION: &str = "E2001";
     pub const TYPE_MISMATCH: &str = "E2002";
     pub const CONST_ASSIGNMENT: &str = "E2003";
