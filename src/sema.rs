@@ -41,7 +41,6 @@ pub enum Ty {
     Array(Box<Ty>, usize),
     Vector(Box<Ty>),
     Union(Vec<Ty>),
-    Ptr(Box<Ty>),
     Object(Vec<(String, Ty)>),
     Function(Box<Ty>),
 }
@@ -62,7 +61,6 @@ impl Ty {
                 let names: Vec<String> = members.iter().map(Ty::name).collect();
                 format!("Union<[{}]>", names.join(", "))
             }
-            Ty::Ptr(inner) => format!("{}*", inner.name()),
             Ty::Object(_) => "Object".to_string(),
             Ty::Function(ret) => format!("Function<{}>", ret.name()),
         }
@@ -75,7 +73,7 @@ impl Ty {
     fn is_open_object(&self) -> bool {
         match self {
             Ty::Object(fields) => fields.is_empty(),
-            Ty::Array(inner, _) | Ty::Vector(inner) | Ty::Ptr(inner) => inner.is_open_object(),
+            Ty::Array(inner, _) | Ty::Vector(inner) => inner.is_open_object(),
             Ty::Union(members) => members.iter().any(Ty::is_open_object),
             _ => false,
         }
@@ -104,7 +102,6 @@ fn assignable(target: &Ty, source: &Ty) -> bool {
         | (Ty::Array(a, _), Ty::Vector(b))
         | (Ty::Vector(a), Ty::Array(b, _)) => assignable(a, b),
         (Ty::Array(a, n), Ty::Array(b, m)) => n == m && assignable(a, b),
-        (Ty::Ptr(a), Ty::Ptr(b)) => assignable(a, b),
         (Ty::Function(_), Ty::Function(_)) => true,
         (Ty::Object(want), Ty::Object(have)) => {
             want.is_empty()
@@ -622,7 +619,6 @@ impl<'a> Analyzer<'a> {
             TypeKind::Union(members) => {
                 Ty::Union(members.iter().map(|m| self.resolve_closed(m)).collect())
             }
-            TypeKind::Ptr(inner) => Ty::Ptr(Box::new(self.resolve_closed(inner))),
             TypeKind::Preparing(inner) => self.resolve(inner),
             TypeKind::Function(ret) => Ty::Function(Box::new(self.resolve(ret))),
             TypeKind::Object => Ty::Object(Vec::new()),
@@ -2376,54 +2372,30 @@ impl<'a> Analyzer<'a> {
     }
 
     fn unary(&mut self, op: UnOp, inner: &Expr, span: Span) -> Ty {
+        let found = self.expr(inner);
         match op {
-            UnOp::Addr => {
-                if let Some(id) = self.root_symbol(inner) {
-                    self.syms[id].track = false;
+            UnOp::Neg => {
+                if !found.is_numeric() {
+                    self.error(
+                        span,
+                        codes::TYPE_MISMATCH,
+                        format!("Cannot negate {}.", found.name()),
+                        "",
+                    );
                 }
-                let found = self.expr(inner);
-                Ty::Ptr(Box::new(found))
+                found
             }
-            _ => {
-                let found = self.expr(inner);
-                match op {
-                    UnOp::Neg => {
-                        if !found.is_numeric() {
-                            self.error(
-                                span,
-                                codes::TYPE_MISMATCH,
-                                format!("Cannot negate {}.", found.name()),
-                                "",
-                            );
-                        }
-                        found
-                    }
-                    UnOp::Not => Ty::Bool,
-                    UnOp::BitNot => {
-                        if !matches!(found, Ty::Int | Ty::Unknown) {
-                            self.error(
-                                span,
-                                codes::TYPE_MISMATCH,
-                                format!("Cannot apply '~' to {}.", found.name()),
-                                "Bitwise operators only accept Int operands.",
-                            );
-                        }
-                        found
-                    }
-                    _ => match found {
-                        Ty::Ptr(target) => *target,
-                        Ty::Unknown => Ty::Unknown,
-                        other => {
-                            self.error(
-                                span,
-                                codes::TYPE_MISMATCH,
-                                format!("Cannot dereference {}.", other.name()),
-                                "Only pointers (e.g. Int*) can be dereferenced.",
-                            );
-                            Ty::Unknown
-                        }
-                    },
+            UnOp::Not => Ty::Bool,
+            UnOp::BitNot => {
+                if !matches!(found, Ty::Int | Ty::Unknown) {
+                    self.error(
+                        span,
+                        codes::TYPE_MISMATCH,
+                        format!("Cannot apply '~' to {}.", found.name()),
+                        "Bitwise operators only accept Int operands.",
+                    );
                 }
+                found
             }
         }
     }
