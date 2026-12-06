@@ -150,7 +150,6 @@ impl TypeExpr {
             TypeKind::Auto => true,
             TypeKind::Array(inner, _)
             | TypeKind::Vector(inner)
-            | TypeKind::Ptr(inner)
             | TypeKind::Preparing(inner)
             | TypeKind::Unsigned(inner) => inner.contains_auto(),
             TypeKind::Union(members) => members.iter().any(TypeExpr::contains_auto),
@@ -193,7 +192,6 @@ pub enum TypeKind {
     Array(Box<TypeExpr>, usize),
     Vector(Box<TypeExpr>),
     Union(Vec<TypeExpr>),
-    Ptr(Box<TypeExpr>),
     Preparing(Box<TypeExpr>),
     Function(Box<TypeExpr>),
     Object,
@@ -338,8 +336,6 @@ pub struct ObjField {
 pub enum UnOp {
     Neg,
     Not,
-    Deref,
-    Addr,
     BitNot,
 }
 
