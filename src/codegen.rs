@@ -586,7 +586,6 @@ fn is_lvalue(expr: &Expr) -> bool {
             | ExprKind::Member(_, _)
             | ExprKind::Index(_, _)
             | ExprKind::Lambda(_)
-            | ExprKind::Unary(UnOp::Deref, _)
     )
 }
 
@@ -926,7 +925,6 @@ impl<'a> Gen<'a> {
                 let names: Vec<String> = members.iter().map(|m| self.type_text(m)).collect();
                 format!("std::variant<{}>", names.join(", "))
             }
-            TypeKind::Ptr(inner) => format!("{}*", self.type_text(inner)),
             TypeKind::Preparing(inner) => self.type_text(inner),
             TypeKind::Function(_) | TypeKind::Object | TypeKind::Auto => "auto".to_string(),
             TypeKind::Void => "void".to_string(),
@@ -959,13 +957,6 @@ impl<'a> Gen<'a> {
             Ty::Union(members) => {
                 let names: Vec<String> = members.iter().map(|m| self.ty_text(m)).collect();
                 format!("std::variant<{}>", names.join(", "))
-            }
-            Ty::Ptr(inner) => {
-                let inner = self.ty_text(inner);
-                if inner == "auto" {
-                    return inner;
-                }
-                format!("{}*", inner)
             }
             Ty::Object(fields) => {
                 let mut resolved = Vec::new();
@@ -1518,9 +1509,8 @@ impl<'a> Gen<'a> {
                 let text = self.expr(inner);
                 match op {
                     UnOp::Neg => format!("(-{})", text),
-                    UnOp::Deref => format!("(*{})", text),
                     UnOp::BitNot => format!("(~{})", text),
-                    _ => format!("(&{})", text),
+                    UnOp::Not => format!("(!{})", text),
                 }
             }
             ExprKind::Binary(op, lhs, rhs) => self.binary(*op, lhs, rhs),
