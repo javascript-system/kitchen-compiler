@@ -125,6 +125,9 @@ pub struct SemaResult {
     pub object_iterations: HashSet<Key>,
     pub range_checks: HashMap<Key, (i64, i64)>,
     pub call_defaults: HashMap<Key, Vec<Expr>>,
+    /// Identifiers that name a function and are compared with `*=`: the key of
+    /// the identifier maps to the key of the function declaration.
+    pub fn_refs: HashMap<Key, Key>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -354,6 +357,7 @@ impl<'a> Analyzer<'a> {
         self.res.object_iterations.clear();
         self.res.range_checks.clear();
         self.res.call_defaults.clear();
+        self.res.fn_refs.clear();
     }
 
     fn error(&mut self, span: Span, code: &'static str, message: String, tip: &str) {
@@ -1186,6 +1190,12 @@ impl<'a> Analyzer<'a> {
                 label,
             } => self.select_stmt(*is_match, value, cases, default, label),
             StmtKind::Drop(target) => self.drop_stmt(stmt.span, target),
+            StmtKind::Watch {
+                var,
+                var_span,
+                on_use,
+                lambda,
+            } => self.watch_stmt(var, *var_span, *on_use, lambda),
             StmtKind::Skip => {
                 if !self.ctx.ctrl.iter().any(|c| c.is_loop) {
                     self.warning(
@@ -1393,6 +1403,50 @@ impl<'a> Analyzer<'a> {
             self.declare_callable(name, SymKind::Lambda, sig, name_span);
         }
         self.lambda_body(lambda);
+    }
+
+    fn watch_stmt(&mut self, var: &str, var_span: Span, on_use: bool, lambda: &Lambda) {
+        match self.lookup(var) {
+            None => self.undefined(var, var_span),
+            Some(id) => {
+                if self.syms[id].kind != SymKind::Var {
+                    self.error(
+                        var_span,
+                        codes::INVALID_WATCH_TARGET,
+                        format!("Cannot watch '{}': only variables can be watched.", var),
+                        "Functions, recipes and modules never change.",
+                    );
+                } else if !on_use && self.syms[id].is_const {
+                    self.error(
+                        var_span,
+                        codes::INVALID_WATCH_TARGET,
+                        format!("'{}' is a constant, so it is never assigned.", var),
+                        &format!("Use 'watch {} usage(Function<auto> caller) {{ ... }}' to see where it is read.", var),
+                    );
+                }
+                // The watcher reads the variable after every assignment, so earlier
+                // assignments are not dead and the variable counts as used.
+                self.syms[id].used = true;
+                self.syms[id].track = false;
+            }
+        }
+        self.lambda_body(lambda);
+    }
+
+    /// `f *= g` compares functions by declaration, so the code generator needs to
+    /// know which identifiers are functions.
+    fn note_fn_operand(&mut self, expr: &Expr) {
+        let ExprKind::Ident(name) = &expr.kind else {
+            return;
+        };
+        let Some(id) = self.lookup(name) else {
+            return;
+        };
+        if matches!(self.syms[id].kind, SymKind::Func | SymKind::Recipe | SymKind::Lambda) {
+            if let Some(key) = self.syms[id].fn_key {
+                self.res.fn_refs.insert((self.file, expr.span), key);
+            }
+        }
     }
 
     fn lambda_body(&mut self, lambda: &Lambda) -> Ty {
@@ -2183,6 +2237,10 @@ impl<'a> Analyzer<'a> {
                 let a = self.expr(lhs);
                 for item in items {
                     let b = self.expr(item);
+                    if *op == BinOp::Same {
+                        self.note_fn_operand(lhs);
+                        self.note_fn_operand(item);
+                    }
                     self.binary_types(*op, a.clone(), b, lhs, item, expr.span);
                 }
                 Ty::Bool
@@ -2403,6 +2461,10 @@ impl<'a> Analyzer<'a> {
     fn binary(&mut self, op: BinOp, lhs: &Expr, rhs: &Expr, span: Span) -> Ty {
         let a = self.expr(lhs);
         let b = self.expr(rhs);
+        if op == BinOp::Same {
+            self.note_fn_operand(lhs);
+            self.note_fn_operand(rhs);
+        }
         self.binary_types(op, a, b, lhs, rhs, span)
     }
 
