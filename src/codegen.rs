@@ -279,6 +279,31 @@ bool same(const A& a, const B& b) {
     }
 }
 
+template <class T>
+struct is_seq : std::false_type {};
+template <class T, class A>
+struct is_seq<std::vector<T, A>> : std::true_type {};
+template <class T, std::size_t N>
+struct is_seq<std::array<T, N>> : std::true_type {};
+template <class T>
+inline constexpr bool is_seq_v = is_seq<std::decay_t<T>>::value;
+
+// Structural equality: Vectors and Arrays are compared element by element, so
+// the element types may differ in width or signedness (uint32 vs Int) and an
+// empty literal `[]` can be compared with any Vector.
+template <class A, class B>
+bool eq(const A& a, const B& b) {
+    if constexpr (is_seq_v<A> && is_seq_v<B>) {
+        if (a.size() != b.size()) return false;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            if (!eq(a[i], b[i])) return false;
+        }
+        return true;
+    } else {
+        return a == b;
+    }
+}
+
 template <class C, class T>
 bool has(const C& collection, const T& item) {
     if constexpr (is_object_v<C>) {
@@ -1883,8 +1908,8 @@ impl<'a> Gen<'a> {
             BinOp::Mul => format!("({} * {})", a, b),
             BinOp::Div => format!("kc::div({}, {})", a, b),
             BinOp::Rem => format!("kc::rem({}, {})", a, b),
-            BinOp::Eq => format!("({} == {})", a, b),
-            BinOp::Ne => format!("({} != {})", a, b),
+            BinOp::Eq => format!("kc::eq({}, {})", a, b),
+            BinOp::Ne => format!("(!kc::eq({}, {}))", a, b),
             BinOp::Lt => format!("({} < {})", a, b),
             BinOp::Gt => format!("({} > {})", a, b),
             BinOp::Le => format!("({} <= {})", a, b),
