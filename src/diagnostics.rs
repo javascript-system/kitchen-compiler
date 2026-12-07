@@ -20,6 +20,7 @@ pub mod codes {
     pub const INVALID_USING: &str = "E1022";
     pub const DUPLICATE_ALIAS: &str = "E1023";
     pub const NO_POINTERS: &str = "E1024";
+    pub const INVALID_WATCH: &str = "E1025";
     pub const DUPLICATE_DEFINITION: &str = "E2001";
     pub const TYPE_MISMATCH: &str = "E2002";
     pub const CONST_ASSIGNMENT: &str = "E2003";
@@ -46,6 +47,7 @@ pub mod codes {
     pub const INVALID_DEFAULT: &str = "E2026";
     pub const ITERATION_MUTATION: &str = "E2027";
     pub const ALIASED_ARGUMENT: &str = "E2028";
+    pub const INVALID_WATCH_TARGET: &str = "E2029";
     pub const FILE_NOT_FOUND: &str = "E3001";
     pub const CIRCULAR_DEPENDENCY: &str = "E3002";
     pub const UNKNOWN_SYS_MODULE: &str = "E3003";
