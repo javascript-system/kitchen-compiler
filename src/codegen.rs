@@ -78,8 +78,45 @@ inline long long call_depth = 0;
 // Created at the start of every function, recipe and lambda. It counts nested
 // calls, so runaway recursion stops with a clear error instead of a crash (or
 // an endless loop when the C++ compiler turns the recursion into a jump).
+// Identifies a function, recipe or lambda by where it is declared. `watch ... usage`
+// hands one of these to its body, and `*=` compares them.
+struct FnRef {
+    const char* name;
+    long long file;
+    long long line;
+    long long col;
+};
+
+inline bool operator==(const FnRef& a, const FnRef& b) {
+    return a.file == b.file && a.line == b.line && a.col == b.col;
+}
+
+#ifdef KC_TRACK_USAGE
+// Only exists when the program contains a `watch ... usage`: the functions that are
+// running right now, innermost last.
+inline std::vector<FnRef> fn_stack;
+#endif
+
+inline FnRef current_fn() {
+#ifdef KC_TRACK_USAGE
+    if (!fn_stack.empty()) return fn_stack.back();
+#endif
+    return FnRef{"<global>", -1, 0, 0};
+}
+
 struct CallGuard {
-    CallGuard() {
+    bool pushed = false;
+    CallGuard() { enter(); }
+    explicit CallGuard(const FnRef& fn) {
+        enter();
+#ifdef KC_TRACK_USAGE
+        fn_stack.push_back(fn);
+        pushed = true;
+#else
+        (void)fn;
+#endif
+    }
+    void enter() {
         if (++call_depth > KC_MAX_CALL_DEPTH) {
             call_depth = 0;  // lets the exit function run normally
             fatal("maximum call depth exceeded (limit: " + std::to_string(KC_MAX_CALL_DEPTH) +
@@ -87,10 +124,65 @@ struct CallGuard {
                   "'__MAX_CALL_DEPTH = <number>;' at the top of the main file");
         }
     }
-    ~CallGuard() { --call_depth; }
+    ~CallGuard() {
+        --call_depth;
+#ifdef KC_TRACK_USAGE
+        if (pushed) fn_stack.pop_back();
+#endif
+    }
     CallGuard(const CallGuard&) = delete;
     CallGuard& operator=(const CallGuard&) = delete;
 };
+
+inline String to_str(const FnRef& fn) { return String(fn.name); }
+inline bool same(const FnRef& a, const FnRef& b) { return a == b; }
+
+// ---- watch -------------------------------------------------------------------
+// `watch x { ... }` registers a Watch for the address of `x` that lives until the
+// end of the enclosing block. Code that assigns to a watched name calls changed();
+// code that reads one calls used() (only in programs with a `watch ... usage`).
+struct WatchEntry {
+    const void* addr;
+    bool on_use;
+    bool running;
+    std::function<void(const FnRef&)> fn;
+};
+
+inline std::vector<WatchEntry*> watch_list;
+
+struct Watch {
+    WatchEntry entry;
+    template <class F>
+    Watch(const void* addr, bool on_use, F fn) : entry{addr, on_use, false, std::move(fn)} {
+        watch_list.push_back(&entry);
+    }
+    Watch(const Watch&) = delete;
+    Watch& operator=(const Watch&) = delete;
+    ~Watch() {
+        watch_list.erase(std::remove(watch_list.begin(), watch_list.end(), &entry),
+                         watch_list.end());
+    }
+};
+
+inline void fire(const void* addr, bool on_use) {
+    if (watch_list.empty()) return;
+    FnRef who = current_fn();
+    std::vector<WatchEntry*> snapshot = watch_list;
+    for (WatchEntry* w : snapshot) {
+        if (w->addr != addr || w->on_use != on_use || w->running) continue;
+        // A watcher can end the scope of another one while it runs.
+        if (std::find(watch_list.begin(), watch_list.end(), w) == watch_list.end()) continue;
+        struct Running {
+            WatchEntry* w;
+            explicit Running(WatchEntry* e) : w(e) { w->running = true; }
+            ~Running() { w->running = false; }
+        } running(w);
+        w->fn(who);
+    }
+}
+
+inline void changed(const void* addr) { fire(addr, false); }
+inline void used(const void* addr) { fire(addr, true); }
 
 template <class T, class = void>
 struct is_object : std::false_type {};
@@ -355,6 +447,11 @@ inline long long unit_ms(const String& unit) {
 
 pub fn generate(loaded: &Loaded, sema: &SemaResult) -> String {
     let mut emitter = Gen::new(sema);
+    for unit in &loaded.units {
+        emitter.watch_assign.extend(unit.program.watch.assigned.iter().cloned());
+        emitter.watch_use.extend(unit.program.watch.used.iter().cloned());
+    }
+    emitter.track_use = !emitter.watch_use.is_empty();
     let mut protos = String::new();
     let mut globals = String::new();
     let mut defs = String::new();
@@ -379,6 +476,9 @@ pub fn generate(loaded: &Loaded, sema: &SemaResult) -> String {
         .and_then(|unit| unit.program.settings.max_call_depth.as_ref())
         .map_or(DEFAULT_MAX_CALL_DEPTH, |setting| setting.value);
     text.push_str(&format!("#define KC_MAX_CALL_DEPTH {}LL\n\n", max_depth));
+    if emitter.track_use {
+        text.push_str("#define KC_TRACK_USAGE 1\n\n");
+    }
     text.push_str(RUNTIME);
     text.push('\n');
     for native in &loaded.natives {
@@ -465,6 +565,9 @@ struct Gen<'a> {
     autoexec: Vec<String>,
     exit_name: Option<String>,
     main_name: Option<String>,
+    watch_assign: HashSet<String>,
+    watch_use: HashSet<String>,
+    track_use: bool,
 }
 
 fn mangle(name: &str) -> String {
@@ -577,6 +680,15 @@ fn auto_return(out: &TypeExpr, params: &[Param]) -> String {
     format!("std::common_type_t<{}>", names.join(", "))
 }
 
+/// The variable at the root of an assignment target (`x`, `x.a`, `x[i].a`).
+fn watch_root(expr: &Expr) -> Option<&str> {
+    match &expr.kind {
+        ExprKind::Ident(name) => Some(name.as_str()),
+        ExprKind::Member(base, _) | ExprKind::Index(base, _) => watch_root(base),
+        _ => None,
+    }
+}
+
 fn is_lvalue(expr: &Expr) -> bool {
     matches!(
         expr.kind,
@@ -647,6 +759,9 @@ impl<'a> Gen<'a> {
             autoexec: Vec::new(),
             exit_name: None,
             main_name: None,
+            watch_assign: HashSet::new(),
+            watch_use: HashSet::new(),
+            track_use: false,
         }
     }
 
@@ -815,7 +930,14 @@ impl<'a> Gen<'a> {
             FuncRole::Exit => self.exit_name = Some(qualified),
             FuncRole::Plain => {}
         }
-        let (proto, def) = self.callable(&name, &func.params, "void", &func.body, None);
+        let display = match func.role {
+            FuncRole::Main => "main",
+            FuncRole::AutoExec => "autoExec",
+            FuncRole::Exit => "exit",
+            FuncRole::Plain => func.name.as_deref().unwrap_or("anonymous"),
+        };
+        let who = self.fn_ref_text(display, func.span);
+        let (proto, def) = self.callable(&name, &func.params, "void", &func.body, None, &who);
         p.push_str(&proto);
         d.push_str(&def);
     }
@@ -827,7 +949,8 @@ impl<'a> Gen<'a> {
             self.type_text(&recipe.out_ty)
         };
         let out = (ret.clone(), mangle(&recipe.out_name));
-        let (proto, def) = self.callable(&mangle(&recipe.name), &recipe.params, &ret, &recipe.body, Some(out));
+        let who = self.fn_ref_text(&recipe.name, recipe.span);
+        let (proto, def) = self.callable(&mangle(&recipe.name), &recipe.params, &ret, &recipe.body, Some(out), &who);
         p.push_str(&proto);
         d.push_str(&def);
     }
@@ -839,6 +962,7 @@ impl<'a> Gen<'a> {
         ret: &str,
         body: &Block,
         out: Option<(String, String)>,
+        who: &str,
     ) -> (String, String) {
         let mut templates = Vec::new();
         let mut decls = Vec::new();
@@ -879,8 +1003,9 @@ impl<'a> Gen<'a> {
         let saved_repeat = std::mem::take(&mut self.repeat_idx);
         let saved_out = std::mem::replace(&mut self.out_var, out.as_ref().map(|(_, var)| var.clone()));
         let saved_indent = std::mem::replace(&mut self.indent, 1);
+        let guard = self.guard_line(who);
         let mut text = self.capture(|emitter| {
-            emitter.line("kc::CallGuard kc_guard;");
+            emitter.line(&guard);
             for line in &prelude {
                 emitter.line(line);
             }
@@ -1061,7 +1186,31 @@ impl<'a> Gen<'a> {
         }
     }
 
-    fn lambda_text(&mut self, lambda: &Lambda, name: &str) -> String {
+    fn fn_ref_text(&self, name: &str, span: crate::diagnostics::Span) -> String {
+        format!(
+            "kc::FnRef{{{}, {}, {}, {}}}",
+            cpp_string(name),
+            self.file,
+            span.line,
+            span.col
+        )
+    }
+
+    /// A function with no declaration to point at (a lambda expression, a `watch` body).
+    fn anonymous_fn_ref(&mut self, name: &str, kind: i32) -> String {
+        let id = self.new_id();
+        format!("kc::FnRef{{{}, {}, {}, 0}}", cpp_string(name), kind, id)
+    }
+
+    fn guard_line(&self, who: &str) -> String {
+        if self.track_use {
+            format!("kc::CallGuard kc_guard({});", who)
+        } else {
+            "kc::CallGuard kc_guard;".to_string()
+        }
+    }
+
+    fn lambda_text(&mut self, lambda: &Lambda, name: &str, who: &str) -> String {
         let capture = if self.in_fn { "&" } else { "" };
         let pad = "    ".repeat(self.indent);
         let mut params = Vec::new();
@@ -1083,8 +1232,9 @@ impl<'a> Gen<'a> {
         let saved_repeat = std::mem::take(&mut self.repeat_idx);
         let saved_out = self.out_var.take();
         self.indent += 1;
+        let guard = self.guard_line(who);
         let body = self.capture(|emitter| {
-            emitter.line("kc::CallGuard kc_guard;");
+            emitter.line(&guard);
             emitter.block_stmts(&lambda.body);
         });
         self.indent -= 1;
@@ -1125,8 +1275,13 @@ impl<'a> Gen<'a> {
                     self.line(&format!("{} {} = {};", cpp, var, value));
                 }
             }
-            StmtKind::DefineLambda { name, lambda, .. } => {
-                let text = self.lambda_text(lambda, &mangle(name));
+            StmtKind::DefineLambda {
+                name,
+                name_span,
+                lambda,
+            } => {
+                let who = self.fn_ref_text(name, *name_span);
+                let text = self.lambda_text(lambda, &mangle(name), &who);
                 self.raw(&text);
             }
             StmtKind::Prepare {
@@ -1144,7 +1299,11 @@ impl<'a> Gen<'a> {
                 }
             }
             StmtKind::Assign { target, value } => {
-                let target_text = self.expr(target);
+                let target_text = if self.watch_use.is_empty() {
+                    self.expr(target)
+                } else {
+                    self.target_expr(target)
+                };
                 // An array literal has no type of its own: build it with the type
                 // of the target so `x = [];` and `x = ["a"];` convert correctly.
                 let value_text = if let ExprKind::Array(items) = &value.kind {
@@ -1160,6 +1319,33 @@ impl<'a> Gen<'a> {
                 };
                 self.flush_pre();
                 self.line(&format!("{} = {};", target_text, value_text));
+                if let Some(root) = watch_root(target) {
+                    if self.watch_assign.contains(root) {
+                        let place = self.ident(root);
+                        self.line(&format!("kc::changed(&{});", place));
+                    }
+                }
+            }
+            StmtKind::Watch {
+                var,
+                on_use,
+                lambda,
+                ..
+            } => {
+                let who = self.anonymous_fn_ref(&format!("watch {}", var), -3);
+                let id = self.new_id();
+                let callback = format!("kc_watch_cb_{}", id);
+                let text = self.lambda_text(lambda, &callback, &who);
+                self.raw(&text);
+                let place = self.ident(var);
+                if *on_use {
+                    self.line(&format!("kc::Watch kc_watch_{}(&{}, true, {});", id, place, callback));
+                } else {
+                    self.line(&format!(
+                        "kc::Watch kc_watch_{}(&{}, false, [&](const kc::FnRef&) {{ {}(); }});",
+                        id, place, callback
+                    ));
+                }
             }
             StmtKind::Expr(expr) => {
                 let text = self.expr(expr);
@@ -1498,7 +1684,7 @@ impl<'a> Gen<'a> {
             ExprKind::Char(value) => cpp_char(*value),
             ExprKind::Str(text) => format!("kc::String({})", cpp_string(text)),
             ExprKind::Interp(parts) => self.interpolation(parts),
-            ExprKind::Ident(name) => self.ident(name),
+            ExprKind::Ident(name) => self.read_ident(name),
             ExprKind::Path(parts) => parts.iter().map(|p| mangle(p)).collect::<Vec<_>>().join("::"),
             ExprKind::Local(name) => mangle(name),
             ExprKind::Unary(UnOp::Not, inner) => {
@@ -1519,7 +1705,7 @@ impl<'a> Gen<'a> {
                 let var = format!("kc_any_{}", self.uuid.uuid());
                 let mut tests = Vec::new();
                 for item in items {
-                    let rhs = self.expr(item);
+                    let rhs = self.operand(*op, item);
                     tests.push(Self::binary_text(*op, &var, &rhs));
                 }
                 let join = if op.is_negated() { " && " } else { " || " };
@@ -1552,7 +1738,8 @@ impl<'a> Gen<'a> {
             ExprKind::Object(fields) => self.object_literal(expr, fields),
             ExprKind::Lambda(lambda) => {
                 let name = format!("kc_lambda_{}", self.uuid.uuid());
-                let text = self.lambda_text(lambda, &name);
+                let who = self.anonymous_fn_ref("<lambda>", -2);
+                let text = self.lambda_text(lambda, &name, &who);
                 self.pre.push(text);
                 name
             }
@@ -1629,9 +1816,59 @@ impl<'a> Gen<'a> {
             let symbol = if op == BinOp::And { "&&" } else { "||" };
             return format!("({} {} {})", a, symbol, b);
         }
-        let a = self.expr(lhs);
-        let b = self.expr(rhs);
+        let a = self.operand(op, lhs);
+        let b = self.operand(op, rhs);
         Self::binary_text(op, &a, &b)
+    }
+
+    /// An operand of a binary operator. A function compared with `*=` becomes a
+    /// `kc::FnRef`, because a C++ function name cannot be passed around as a value.
+    fn operand(&mut self, op: BinOp, expr: &Expr) -> String {
+        if op == BinOp::Same {
+            if let ExprKind::Ident(name) = &expr.kind {
+                if let Some((file, span)) = self.sema.fn_refs.get(&(self.file, expr.span)) {
+                    return format!(
+                        "kc::FnRef{{{}, {}, {}, {}}}",
+                        cpp_string(name),
+                        file,
+                        span.line,
+                        span.col
+                    );
+                }
+            }
+        }
+        self.expr(expr)
+    }
+
+    /// A read of a variable. Variables named in `watch ... usage` report the read.
+    fn read_ident(&self, name: &str) -> String {
+        let text = self.ident(name);
+        if self.watch_use.contains(name) {
+            format!("(kc::used(&{t}), {t})", t = text)
+        } else {
+            text
+        }
+    }
+
+    /// Renders the left side of an assignment: the variable being written is not
+    /// "used", but indexes and other expressions inside the target still are.
+    fn target_expr(&mut self, expr: &Expr) -> String {
+        match &expr.kind {
+            ExprKind::Ident(name) => self.ident(name),
+            ExprKind::Member(base, name) => {
+                let base = self.target_expr(base);
+                format!("{}.{}", base, mangle(name))
+            }
+            ExprKind::Index(base, index) => {
+                let mut base_text = self.target_expr(base);
+                if !is_lvalue(base) {
+                    base_text = format!("kc::lv({})", base_text);
+                }
+                let index = self.expr(index);
+                format!("kc::at({}, {})", base_text, index)
+            }
+            _ => self.expr(expr),
+        }
     }
 
     fn binary_text(op: BinOp, a: &str, b: &str) -> String {
