@@ -23,6 +23,7 @@ OPTIONS:
     --asm                          Also emit assembly (.s) next to the output
     -O0 | -O1 | -O2 | -O3 | -Os    Optimization level (default: -O2)
     --using <compiler> <version>   Force a compiler: g++, gcc or clang (version or 'auto')
+    --check                        Run every stage except code generation and the C++ compiler
     --verbose                      Print every compilation stage and compiler logs
     -v, --version                  Print the compiler version
     -h, --help, help               Print this message
@@ -35,6 +36,7 @@ struct Options {
     emit_asm: bool,
     optimization: String,
     verbose: bool,
+    check: bool,
     using: Option<(String, String)>,
 }
 
@@ -51,6 +53,7 @@ fn parse_args(args: &[String]) -> Result<Action, String> {
     let mut emit_asm = false;
     let mut optimization = "2".to_string();
     let mut verbose = false;
+    let mut check = false;
     let mut using = None;
     let mut index = 0;
     if args.is_empty() {
@@ -64,6 +67,7 @@ fn parse_args(args: &[String]) -> Result<Action, String> {
             "-cpp" => keep_cpp = true,
             "--asm" => emit_asm = true,
             "--verbose" => verbose = true,
+            "--check" => check = true,
             "-o" => {
                 index += 1;
                 let value = args.get(index).ok_or("-o requires an output path")?;
@@ -101,6 +105,7 @@ fn parse_args(args: &[String]) -> Result<Action, String> {
         emit_asm,
         optimization,
         verbose,
+        check,
         using,
     }))
 }
@@ -133,6 +138,16 @@ fn build(options: &Options) -> Result<(), ()> {
     }
     if diags.has_errors() {
         return Err(());
+    }
+
+    if options.check {
+        println!(
+            "Checked {}: no errors ({} file(s), {} warning(s))",
+            options.input.display(),
+            loaded.units.len(),
+            diags.warning_count()
+        );
+        return Ok(());
     }
 
     log(options, "generating C++");
