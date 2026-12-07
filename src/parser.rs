@@ -42,6 +42,7 @@ pub fn parse(
         system,
         diags,
         scopes: vec![HashMap::new()],
+        watch: WatchNames::default(),
     };
     parser.program().ok()
 }
@@ -53,6 +54,7 @@ struct Parser<'a> {
     system: bool,
     diags: &'a mut Diagnostics,
     scopes: Vec<HashMap<String, Binding>>,
+    watch: WatchNames,
 }
 
 fn binary_op(tok: &Tok) -> Option<(u8, BinOp)> {
@@ -350,6 +352,7 @@ impl<'a> Parser<'a> {
         Ok(Program {
             directives,
             settings,
+            watch: std::mem::take(&mut self.watch),
             items,
         })
     }
@@ -860,6 +863,7 @@ impl<'a> Parser<'a> {
             Tok::Switch => self.select_stmt(false)?,
             Tok::Match => self.select_stmt(true)?,
             Tok::Drop => self.drop_stmt()?,
+            Tok::Watch => self.watch_stmt()?,
             Tok::Skip => {
                 self.advance();
                 self.expect(Tok::Semi, "';'")?;
@@ -1248,6 +1252,68 @@ impl<'a> Parser<'a> {
             cases,
             default,
             label,
+        })
+    }
+
+    /// `watch x { ... }` or `watch x usage(Function<auto> name) { ... }`.
+    /// The variable name may also be wrapped in parentheses: `watch (x) { ... }`.
+    fn watch_stmt(&mut self) -> PResult<StmtKind> {
+        let keyword = self.advance().span;
+        let parens = self.eat(&Tok::LParen);
+        let (var, var_span) = self.expect_ident("the name of the variable to watch")?;
+        if parens {
+            self.expect(Tok::RParen, "')'")?;
+        }
+        let on_use = self.eat_word("usage");
+        let mut params = Vec::new();
+        if on_use {
+            self.expect(Tok::LParen, "'('")?;
+            let ty = self.parse_type()?;
+            if !matches!(ty.kind, TypeKind::Function(_)) {
+                return self.fail(
+                    codes::INVALID_WATCH,
+                    ty.span,
+                    "The 'usage' parameter must have a 'Function' type.",
+                    "Write 'watch x usage(Function<auto> caller) { ... }'.",
+                );
+            }
+            let (name, name_span) = self.declare_name("a parameter name")?;
+            self.expect(Tok::RParen, "')'")?;
+            params.push(Param {
+                ty,
+                name,
+                variadic: false,
+                default: None,
+                span: name_span,
+            });
+        }
+        if !self.at(&Tok::LBrace) {
+            let found = self.peek().clone();
+            let span = self.span();
+            return self.unexpected(span, &found, "'{'");
+        }
+        self.push_scope();
+        for param in &params {
+            self.bind_var(&param.name, param.span)?;
+        }
+        let body = self.block()?;
+        self.pop_scope();
+        self.eat(&Tok::Semi);
+        if on_use {
+            self.watch.used.insert(var.clone());
+        } else {
+            self.watch.assigned.insert(var.clone());
+        }
+        let ret = TypeExpr {
+            kind: TypeKind::Void,
+            is_ref: false,
+            span: keyword,
+        };
+        Ok(StmtKind::Watch {
+            var,
+            var_span,
+            on_use,
+            lambda: Lambda { ret, params, body },
         })
     }
 
@@ -1771,9 +1837,13 @@ impl<'a> Parser<'a> {
                         system: self.system,
                         diags: &mut *self.diags,
                         scopes: self.scopes.clone(),
+                        watch: WatchNames::default(),
                     };
                     let inner = sub.expr()?;
                     sub.expect(Tok::Eof, "the end of the interpolation")?;
+                    let found = std::mem::take(&mut sub.watch);
+                    self.watch.assigned.extend(found.assigned);
+                    self.watch.used.extend(found.used);
                     result.push(InterpPart::Expr(inner));
                 }
             }
