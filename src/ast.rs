@@ -1,4 +1,5 @@
 use crate::diagnostics::Span;
+use std::collections::HashSet;
 
 /// Name of the file-level setting that limits how deep calls can nest.
 pub const MAX_CALL_DEPTH_SETTING: &str = "__MAX_CALL_DEPTH";
@@ -18,10 +19,21 @@ pub struct Settings {
     pub max_call_depth: Option<CallDepthSetting>,
 }
 
+/// Names that appear in `watch` statements anywhere in a file. The code
+/// generator only instruments assignments and reads of these names.
+#[derive(Clone, Debug, Default)]
+pub struct WatchNames {
+    /// `watch x { ... }`: runs after every assignment to `x`.
+    pub assigned: HashSet<String>,
+    /// `watch x usage(Function<auto> f) { ... }`: runs every time `x` is read.
+    pub used: HashSet<String>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Program {
     pub directives: Vec<Directive>,
     pub settings: Settings,
+    pub watch: WatchNames,
     pub items: Vec<Item>,
 }
 
@@ -283,6 +295,15 @@ pub enum StmtKind {
         label: Option<String>,
     },
     Drop(DropTarget),
+    /// `watch x { ... }` or `watch x usage(Function<auto> f) { ... }`. The body is
+    /// a `Void` lambda; for `usage` it takes one parameter (the function that
+    /// read the variable).
+    Watch {
+        var: String,
+        var_span: Span,
+        on_use: bool,
+        lambda: Lambda,
+    },
     Skip,
     Return(Expr),
     Deliver,
