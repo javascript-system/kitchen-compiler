@@ -1,6 +1,7 @@
 use crate::ast::*;
 use crate::diagnostics::{codes, Diagnostic, Diagnostics, Severity, Span};
 use crate::modules::{Unit, UnitKind};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 const MAX_PASSES: usize = 8;
@@ -16,6 +17,75 @@ const TIME_UNITS: &[&str] = &[
 
 pub type Key = (usize, Span);
 
+/// Constants every program can read: `(name, C++ text, value when it fits in Int)`.
+/// `__MAX_UINT64` does not fit in the 64-bit signed `Int`, so it has no value
+/// range for the checker.
+pub const BUILTIN_CONSTANTS: &[(&str, &str, Option<i64>)] = &[
+    ("__MAX_UINT8", "255LL", Some(255)),
+    ("__MAX_UINT16", "65535LL", Some(65_535)),
+    ("__MAX_UINT32", "4294967295LL", Some(4_294_967_295)),
+    ("__MAX_UINT64", "18446744073709551615ULL", None),
+    ("__MAX_INT8", "127LL", Some(127)),
+    ("__MAX_INT16", "32767LL", Some(32_767)),
+    ("__MAX_INT32", "2147483647LL", Some(2_147_483_647)),
+    ("__MAX_INT64", "9223372036854775807LL", Some(i64::MAX)),
+    ("__MIN_INT8", "(-128LL)", Some(-128)),
+    ("__MIN_INT16", "(-32768LL)", Some(-32_768)),
+    ("__MIN_INT32", "(-2147483647LL - 1)", Some(-2_147_483_648)),
+    ("__MIN_INT64", "(-9223372036854775807LL - 1)", Some(i64::MIN)),
+];
+
+pub fn builtin_constant(name: &str) -> Option<(&'static str, Option<i64>)> {
+    BUILTIN_CONSTANTS
+        .iter()
+        .find(|(constant, _, _)| *constant == name)
+        .map(|(_, text, value)| (*text, *value))
+}
+
+/// Types that can be written in a C++ `std::function` signature.
+fn nameable(ty: &TypeExpr) -> bool {
+    match &ty.kind {
+        TypeKind::Auto | TypeKind::Function(_) | TypeKind::Object => false,
+        TypeKind::Array(inner, _)
+        | TypeKind::Vector(inner)
+        | TypeKind::Preparing(inner)
+        | TypeKind::Unsigned(inner) => nameable(inner),
+        TypeKind::Union(members) => members.iter().all(nameable),
+        _ => true,
+    }
+}
+
+fn float_of(expr: &Expr) -> Option<f64> {
+    match &expr.kind {
+        ExprKind::Float(value) => Some(*value),
+        ExprKind::Int(value) => Some(*value as f64),
+        ExprKind::Unary(UnOp::Neg, inner) => float_of(inner).map(|value| -value),
+        _ => None,
+    }
+}
+
+fn float_bound_text(bound: Option<f64>, infinite: &str) -> String {
+    bound.map_or_else(|| infinite.to_string(), |value| value.to_string())
+}
+
+fn strip_preparing(ty: TypeExpr) -> TypeExpr {
+    match ty.kind {
+        TypeKind::Preparing(inner) => strip_preparing(*inner),
+        _ => ty,
+    }
+}
+
+/// A function's return types match when both are `Void`, or neither is and
+/// the value could be assigned.
+fn function_return_matches(want: &Ty, have: &Ty) -> bool {
+    match (want, have) {
+        (Ty::Unknown, _) | (_, Ty::Unknown) => true,
+        (Ty::Void, Ty::Void) => true,
+        (Ty::Void, _) | (_, Ty::Void) => false,
+        _ => assignable(want, have),
+    }
+}
+
 const ITERATION_TIP: &str = "Iterate over a copy ('define Vector<Int> copy = list;') or collect the changes and apply them after the loop.";
 
 /// What a user function does to containers it does not own: which reference
@@ -27,6 +97,17 @@ struct Summary {
     /// Globals (including `public` variables declared inside functions) that
     /// the function walks over with a `for` loop.
     iterates: HashSet<(usize, String)>,
+}
+
+/// Identifies the lambda a function value came from. Two function types are
+/// equal whatever lambda they came from, so this never affects `==`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FnId(pub Option<Key>);
+
+impl PartialEq for FnId {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -42,7 +123,7 @@ pub enum Ty {
     Vector(Box<Ty>),
     Union(Vec<Ty>),
     Object(Vec<(String, Ty)>),
-    Function(Box<Ty>),
+    Function(Box<Ty>, FnId),
 }
 
 impl Ty {
@@ -62,7 +143,7 @@ impl Ty {
                 format!("Union<[{}]>", names.join(", "))
             }
             Ty::Object(_) => "Object".to_string(),
-            Ty::Function(ret) => format!("Function<{}>", ret.name()),
+            Ty::Function(ret, _) => format!("Function<{}>", ret.name()),
         }
     }
 
@@ -102,7 +183,7 @@ fn assignable(target: &Ty, source: &Ty) -> bool {
         | (Ty::Array(a, _), Ty::Vector(b))
         | (Ty::Vector(a), Ty::Array(b, _)) => assignable(a, b),
         (Ty::Array(a, n), Ty::Array(b, m)) => n == m && assignable(a, b),
-        (Ty::Function(_), Ty::Function(_)) => true,
+        (Ty::Function(a, _), Ty::Function(b, _)) => function_return_matches(a, b),
         (Ty::Object(want), Ty::Object(have)) => {
             want.is_empty()
                 || want.iter().all(|(name, ty)| {
@@ -125,6 +206,8 @@ pub struct SemaResult {
     pub object_iterations: HashSet<Key>,
     pub range_checks: HashMap<Key, (i64, i64)>,
     pub call_defaults: HashMap<Key, Vec<Expr>>,
+    /// Every lambda that was analyzed, by the key stored in `Ty::Function`.
+    pub lambdas: HashMap<Key, Lambda>,
     /// Identifiers that name a function and are compared with `*=`: the key of
     /// the identifier maps to the key of the function declaration.
     pub fn_refs: HashMap<Key, Key>,
@@ -147,6 +230,7 @@ struct ParamSig {
     generic: bool,
     plain_auto: bool,
     is_ref: bool,
+    type_expr: TypeExpr,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -223,6 +307,8 @@ struct Symbol {
     decl: Option<(Span, String)>,
     used: bool,
     fn_key: Option<Key>,
+    /// The declared type, kept so bounds inside lists can be checked later.
+    type_expr: Option<TypeExpr>,
 }
 
 #[derive(Default)]
@@ -297,6 +383,10 @@ struct Analyzer<'a> {
     current_module: Option<String>,
     file: usize,
     unit_index: usize,
+    /// Module names reached with `module::member` in the unit being checked.
+    used_modules: HashSet<String>,
+    /// Symbols looked up by name in the unit being checked (any read, call or write).
+    touched: RefCell<HashSet<usize>>,
     system: bool,
     expose: Vec<String>,
     mutates: Vec<String>,
@@ -304,6 +394,8 @@ struct Analyzer<'a> {
     summaries: HashMap<Key, Summary>,
     init: InitState,
     ctx: FnContext,
+    /// Declared return types of the lambdas being checked (innermost last).
+    ret_types: Vec<TypeExpr>,
 }
 
 pub fn analyze(units: &[Unit], diags: &mut Diagnostics) -> SemaResult {
@@ -336,6 +428,8 @@ impl<'a> Analyzer<'a> {
             current_module: None,
             file: 0,
             unit_index: 0,
+            used_modules: HashSet::new(),
+            touched: RefCell::new(HashSet::new()),
             system: false,
             expose: Vec::new(),
             mutates: Vec::new(),
@@ -343,6 +437,7 @@ impl<'a> Analyzer<'a> {
             summaries: HashMap::new(),
             init: InitState::default(),
             ctx: FnContext::global(),
+            ret_types: Vec::new(),
         }
     }
 
@@ -357,10 +452,14 @@ impl<'a> Analyzer<'a> {
         self.res.object_iterations.clear();
         self.res.range_checks.clear();
         self.res.call_defaults.clear();
+        self.res.lambdas.clear();
         self.res.fn_refs.clear();
     }
 
     fn error(&mut self, span: Span, code: &'static str, message: String, tip: &str) {
+        if self.already_reported(span, code, &message) {
+            return;
+        }
         self.found.push(Diagnostic {
             severity: Severity::Error,
             code,
@@ -371,7 +470,16 @@ impl<'a> Analyzer<'a> {
         });
     }
 
+    fn already_reported(&self, span: Span, code: &'static str, message: &str) -> bool {
+        self.found
+            .iter()
+            .any(|d| d.file == self.file && d.span == span && d.code == code && d.message == message)
+    }
+
     fn warning(&mut self, span: Span, code: &'static str, message: String, tip: &str) {
+        if self.already_reported(span, code, &message) {
+            return;
+        }
         self.found.push(Diagnostic {
             severity: Severity::Warning,
             code,
@@ -390,6 +498,7 @@ impl<'a> Analyzer<'a> {
             self.apply_imports(unit);
             self.check_items(unit);
             self.check_entry(unit);
+            self.report_unused_imports(index, unit);
             if let Some(exports) = self.collect_exports(unit) {
                 self.exports.insert(index, exports);
             }
@@ -415,6 +524,8 @@ impl<'a> Analyzer<'a> {
         self.init = InitState::default();
         self.ctx = FnContext::global();
         self.visible.clear();
+        self.used_modules.clear();
+        self.touched.borrow_mut().clear();
         for import in &unit.imports {
             let target = &self.units[import.unit];
             match &target.kind {
@@ -571,6 +682,7 @@ impl<'a> Analyzer<'a> {
             decl: None,
             used: false,
             fn_key: None,
+            type_expr: None,
         }
     }
 
@@ -595,6 +707,14 @@ impl<'a> Analyzer<'a> {
     }
 
     fn lookup(&self, name: &str) -> Option<usize> {
+        let found = self.lookup_untracked(name);
+        if let Some(id) = found {
+            self.touched.borrow_mut().insert(id);
+        }
+        found
+    }
+
+    fn lookup_untracked(&self, name: &str) -> Option<usize> {
         for scope in self.scopes.iter().rev() {
             if let Some(&id) = scope.get(name) {
                 return Some(id);
@@ -607,7 +727,129 @@ impl<'a> Analyzer<'a> {
         self.modules.get(module)?.public.get(name).copied()
     }
 
+    /// Warns about `use` directives whose module or imported names the unit never touches.
+    fn report_unused_imports(&mut self, index: usize, unit: &Unit) {
+        if self.system {
+            return;
+        }
+        // A module's `require` forces the main file to `use` the target, even
+        // when the main file itself never touches it.
+        let required: HashSet<usize> = self
+            .units
+            .iter()
+            .enumerate()
+            .filter(|(other, _)| *other != index)
+            .flat_map(|(_, other)| other.imports.iter())
+            .filter(|import| import.kind == DirectiveKind::Require)
+            .map(|import| import.unit)
+            .collect();
+        let units = self.units;
+        for import in &unit.imports {
+            if import.kind != DirectiveKind::Use {
+                continue;
+            }
+            let target = &units[import.unit];
+            match &target.kind {
+                UnitKind::Module(name) | UnitKind::Sys { name, .. } => {
+                    if self.used_modules.contains(name) || required.contains(&import.unit) {
+                        continue;
+                    }
+                    self.warning(
+                        import.span,
+                        codes::UNUSED_USE,
+                        format!("Module '{}' is imported but never used.", name),
+                        &format!(
+                            "Remove this 'use', or call something from it, like '{}::name'.",
+                            name
+                        ),
+                    );
+                }
+                UnitKind::Resource => {
+                    let Some(getting) = &import.getting else {
+                        continue;
+                    };
+                    let exported = self.exports.get(&import.unit).cloned().unwrap_or_default();
+                    // Names that failed to import already have an error.
+                    let known: Vec<&Import> = getting
+                        .iter()
+                        .filter(|wanted| exported.contains_key(&wanted.name))
+                        .collect();
+                    let unused: Vec<&Import> = known
+                        .iter()
+                        .copied()
+                        .filter(|wanted| {
+                            let id = exported[&wanted.name];
+                            !self.touched.borrow().contains(&id) && !wanted.name.starts_with('_')
+                        })
+                        .collect();
+                    if unused.is_empty() {
+                        continue;
+                    }
+                    if unused.len() == known.len() && !required.contains(&import.unit) {
+                        self.warning(
+                            import.span,
+                            codes::UNUSED_USE,
+                            format!("Nothing imported from '{}' is ever used.", target.stem),
+                            "Remove this 'use' directive.",
+                        );
+                    } else {
+                        for wanted in unused {
+                            self.warning(
+                                wanted.span,
+                                codes::UNUSED_IMPORT,
+                                format!("Imported name '{}' is never used.", wanted.name),
+                                &format!(
+                                    "Remove it from 'getting', or rename it to '_{}' to silence this warning.",
+                                    wanted.name
+                                ),
+                            );
+                        }
+                    }
+                }
+                UnitKind::Main => {}
+            }
+        }
+    }
+
+    fn check_declared_bounds(&mut self, ty: &TypeExpr) {
+        let problem = match &ty.kind {
+            TypeKind::Int { min: Some(a), max: Some(b) } | TypeKind::Str { min: Some(a), max: Some(b) }
+                if a > b =>
+            {
+                Some(format!("The minimum {} is greater than the maximum {}.", a, b))
+            }
+            TypeKind::Float { min: Some(a), max: Some(b) } if a > b => {
+                Some(format!("The minimum {} is greater than the maximum {}.", a, b))
+            }
+            TypeKind::Str { min: Some(a), .. } if *a < 0 => {
+                Some(format!("A string length cannot be negative (minimum {}).", a))
+            }
+            TypeKind::Str { max: Some(b), .. } if *b < 0 => {
+                Some(format!("A string length cannot be negative (maximum {}).", b))
+            }
+            TypeKind::Unsigned(inner) => match &inner.kind {
+                TypeKind::Int { min: Some(a), .. } if *a < 0 => {
+                    Some(format!("'Unsigned' cannot have a negative minimum ({}).", a))
+                }
+                TypeKind::Float { min: Some(a), .. } if *a < 0.0 => {
+                    Some(format!("'Unsigned' cannot have a negative minimum ({}).", a))
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(message) = problem {
+            self.error(
+                ty.span,
+                codes::INVALID_BOUNDS,
+                message,
+                "Write the bounds as <min, max> with min <= max.",
+            );
+        }
+    }
+
     fn resolve(&mut self, ty: &TypeExpr) -> Ty {
+        self.check_declared_bounds(ty);
         match &ty.kind {
             TypeKind::Int { .. } => Ty::Int,
             TypeKind::Float { .. } => Ty::Float,
@@ -624,7 +866,7 @@ impl<'a> Analyzer<'a> {
                 Ty::Union(members.iter().map(|m| self.resolve_closed(m)).collect())
             }
             TypeKind::Preparing(inner) => self.resolve(inner),
-            TypeKind::Function(ret) => Ty::Function(Box::new(self.resolve(ret))),
+            TypeKind::Function(ret) => Ty::Function(Box::new(self.resolve(ret)), FnId::default()),
             TypeKind::Object => Ty::Object(Vec::new()),
             TypeKind::Void => Ty::Void,
             TypeKind::Auto => Ty::Unknown,
@@ -751,13 +993,14 @@ impl<'a> Analyzer<'a> {
                 generic: p.ty.contains_auto(),
                 plain_auto: matches!(p.ty.kind, TypeKind::Auto) && !p.variadic,
                 is_ref: p.ty.is_ref && !p.variadic,
+                type_expr: p.ty.clone(),
             })
             .collect();
         Sig { params, ret, rule }
     }
 
     fn declare_callable(&mut self, name: &str, kind: SymKind, sig: Sig, span: Span) -> usize {
-        let mut symbol = self.new_var(Ty::Function(Box::new(sig.ret.clone())), true);
+        let mut symbol = self.new_var(Ty::Function(Box::new(sig.ret.clone()), FnId::default()), true);
         symbol.kind = kind;
         symbol.sig = Some(sig);
         symbol.fn_key = Some((self.file, span));
@@ -776,6 +1019,13 @@ impl<'a> Analyzer<'a> {
                 symbol.bounds = field.ty.int_bounds();
                 if is_auto {
                     symbol.auto_key = Some((self.file, field.span));
+                }
+                // A field holding a lambda keeps its signature, so calls can
+                // fill in default arguments (C++ lambdas have no defaults).
+                if let ExprKind::Lambda(lambda) = &field.value.kind {
+                    let ret = self.resolve(&lambda.ret);
+                    let sig = self.sig_of(&lambda.params, ret, RetRule::Fixed);
+                    symbol.sig = Some(sig);
                 }
                 let id = self.add_symbol(symbol);
                 let target = if is_public { &mut info.public } else { &mut info.local };
@@ -825,7 +1075,7 @@ impl<'a> Analyzer<'a> {
         sig: Sig,
         span: Span,
     ) -> usize {
-        let mut symbol = self.new_var(Ty::Function(Box::new(sig.ret.clone())), true);
+        let mut symbol = self.new_var(Ty::Function(Box::new(sig.ret.clone()), FnId::default()), true);
         symbol.kind = kind;
         symbol.sig = Some(sig);
         symbol.fn_key = Some((self.file, span));
@@ -918,9 +1168,9 @@ impl<'a> Analyzer<'a> {
             } else {
                 let wanted = self.sym_ty(id);
                 self.expect_assignable(&wanted, &found, field.value.span);
-                self.check_literal_range(&field.ty, &field.value);
-                let bounds = self.syms[id].bounds;
-                self.check_fit(bounds, &field.value);
+                self.syms[id].type_expr = Some(field.ty.clone());
+                self.check_array_length(&wanted, &field.value);
+                self.check_value(&field.ty, &field.value);
             }
         }
         for func in &module.funcs {
@@ -985,6 +1235,9 @@ impl<'a> Analyzer<'a> {
             } else {
                 param.ty.int_bounds()
             };
+            if !param.variadic {
+                symbol.type_expr = Some(param.ty.clone());
+            }
             let bounds = symbol.bounds;
             let param_id = self.declare_var(&param.name, param.span, symbol);
             self.ctx.param_ids.push((param_id, param.ty.is_ref && !param.variadic));
@@ -1219,6 +1472,9 @@ impl<'a> Analyzer<'a> {
                             );
                         } else {
                             self.expect_assignable(&ret, &found, value.span);
+                            if let Some(declared) = self.ret_types.last().cloned() {
+                                self.check_value(&declared, value);
+                            }
                         }
                     }
                     _ => self.error(
@@ -1346,7 +1602,12 @@ impl<'a> Analyzer<'a> {
         let id = match hoisted.or(global) {
             Some(id) => id,
             None => {
-                let resolved = self.resolve_closed(ty);
+                // A plain 'Object' variable takes its shape from the initializer.
+                let resolved = if matches!(ty.kind, TypeKind::Object) {
+                    self.resolve(ty)
+                } else {
+                    self.resolve_closed(ty)
+                };
                 let mut symbol = self.new_var(resolved, is_const);
                 symbol.track = self.ctx.kind != FnKind::Global;
                 symbol.bounds = ty.int_bounds();
@@ -1373,16 +1634,22 @@ impl<'a> Analyzer<'a> {
         } else {
             let wanted = self.sym_ty(id);
             self.expect_assignable(&wanted, &found, init.span);
-            self.check_literal_range(ty, init);
+            self.syms[id].type_expr = Some(ty.clone());
             self.check_array_length(&wanted, init);
-            let bounds = self.syms[id].bounds;
-            self.check_fit(bounds, init);
+            self.check_value(ty, init);
         }
         if is_const && self.syms[id].bounds.is_none() && self.syms[id].auto_key.is_none() {
             if let Some((low, high)) = self.range_of(init) {
                 if low == high {
                     self.syms[id].bounds = Some((low, high));
                 }
+            }
+        }
+        if let ExprKind::Lambda(lambda) = &init.kind {
+            if is_const && self.syms[id].sig.is_none() && self.syms[id].kind == SymKind::Var {
+                let ret = self.resolve(&lambda.ret);
+                let sig = self.sig_of(&lambda.params, ret, RetRule::Fixed);
+                self.syms[id].sig = Some(sig);
             }
         }
         self.init.set.insert(id);
@@ -1402,7 +1669,7 @@ impl<'a> Analyzer<'a> {
             let sig = self.sig_of(&lambda.params, ret, RetRule::Fixed);
             self.declare_callable(name, SymKind::Lambda, sig, name_span);
         }
-        self.lambda_body(lambda);
+        self.lambda_body(lambda, name_span);
     }
 
     fn watch_stmt(&mut self, var: &str, var_span: Span, on_use: bool, lambda: &Lambda) {
@@ -1430,7 +1697,7 @@ impl<'a> Analyzer<'a> {
                 self.syms[id].track = false;
             }
         }
-        self.lambda_body(lambda);
+        self.lambda_body(lambda, var_span);
     }
 
     /// `f *= g` compares functions by declaration, so the code generator needs to
@@ -1449,13 +1716,17 @@ impl<'a> Analyzer<'a> {
         }
     }
 
-    fn lambda_body(&mut self, lambda: &Lambda) -> Ty {
+    fn lambda_body(&mut self, lambda: &Lambda, span: Span) -> Ty {
+        let key = (self.file, span);
+        self.res.lambdas.insert(key, lambda.clone());
         let ret = self.resolve(&lambda.ret);
         let saved = self.ctx.ctrl.clone();
         let name = self.ctx.name.clone();
+        self.ret_types.push(lambda.ret.clone());
         self.function(FnKind::Lambda(ret.clone()), &name, &lambda.params, &lambda.body, None, None);
+        self.ret_types.pop();
         self.ctx.ctrl = saved;
-        Ty::Function(Box::new(ret))
+        Ty::Function(Box::new(ret), FnId(Some(key)))
     }
 
     fn widen_auto(&mut self, id: usize, found: &Ty, span: Span) {
@@ -1495,7 +1766,11 @@ impl<'a> Analyzer<'a> {
                 span,
                 codes::TYPE_MISMATCH,
                 format!("Expected {}, found {}.", target.name(), found.name()),
-                "",
+                if matches!((target, found), (Ty::Function(..), Ty::Function(..))) {
+                    "The function's return type must match the declared 'Function<...>' type."
+                } else {
+                    ""
+                },
             );
         }
     }
@@ -1523,8 +1798,13 @@ impl<'a> Analyzer<'a> {
                     self.error(
                         init.span,
                         codes::OUT_OF_RANGE,
-                        format!("String length {} is outside the allowed bounds.", length),
-                        "",
+                        format!(
+                            "String length {} is outside the allowed bounds [{}, {}].",
+                            length,
+                            min.unwrap_or(0),
+                            max.map_or("inf".to_string(), |m| m.to_string())
+                        ),
+                        "Shorten or lengthen the text, or change the String<min, max> bounds.",
                     );
                 }
             }
@@ -1535,7 +1815,10 @@ impl<'a> Analyzer<'a> {
     fn range_of(&self, expr: &Expr) -> Option<(i64, i64)> {
         match &expr.kind {
             ExprKind::Int(value) => Some((*value, *value)),
-            ExprKind::Ident(name) => self.lookup(name).and_then(|id| self.syms[id].bounds),
+            ExprKind::Ident(name) => match builtin_constant(name) {
+                Some((_, value)) => value.map(|v| (v, v)),
+                None => self.lookup(name).and_then(|id| self.syms[id].bounds),
+            },
             ExprKind::Unary(UnOp::Neg, inner) => {
                 let (low, high) = self.range_of(inner)?;
                 Some((high.checked_neg()?, low.checked_neg()?))
@@ -1599,6 +1882,163 @@ impl<'a> Analyzer<'a> {
         }
     }
 
+    /// Checks a value against every bound its declared type carries, looking
+    /// inside lists: `Vector<Int<1, 2>>` checks each element, `Float<0, 1>`
+    /// checks float literals and `String<min, max>` checks text literals.
+    fn check_value(&mut self, ty: &TypeExpr, value: &Expr) {
+        match (&ty.kind, &value.kind) {
+            (TypeKind::Unsigned(inner), _) => match &inner.kind {
+                TypeKind::Float { min, max } => {
+                    self.check_float(Some(min.unwrap_or(0.0)), *max, value)
+                }
+                _ => self.check_fit(ty.int_bounds(), value),
+            },
+            (TypeKind::Int { .. }, _) => self.check_fit(ty.int_bounds(), value),
+            (TypeKind::Float { min, max }, _) => self.check_float(*min, *max, value),
+            (TypeKind::Str { .. }, _) => self.check_literal_range(ty, value),
+            (TypeKind::Array(inner, size), ExprKind::Array(items)) => {
+                if items.len() != *size {
+                    self.error(
+                        value.span,
+                        codes::OUT_OF_RANGE,
+                        format!("Array<_, {}> expects {} elements, found {}.", size, size, items.len()),
+                        "Use 'Vector' for lists with a variable length.",
+                    );
+                }
+                for item in items {
+                    self.check_value(inner, item);
+                }
+            }
+            (TypeKind::Vector(inner), ExprKind::Array(items)) => {
+                for item in items {
+                    self.check_value(inner, item);
+                }
+            }
+            (TypeKind::Preparing(inner), _) => self.check_value(inner, value),
+            _ => {}
+        }
+    }
+
+    /// Functions stored in an object become C++ `std::function` members, so
+    /// they must be lambdas with fully written types.
+    fn check_function_field(&mut self, field: &ObjField) {
+        match &field.value.kind {
+            ExprKind::Lambda(lambda) => {
+                let mut problems: Vec<String> = Vec::new();
+                if !nameable(&lambda.ret) {
+                    problems.push("its return type is 'auto', 'Function' or 'Object'".to_string());
+                }
+                for param in &lambda.params {
+                    if param.variadic {
+                        problems.push(format!("parameter '{}' is variadic ('...')", param.name));
+                    } else if !nameable(&param.ty) {
+                        problems.push(format!(
+                            "parameter '{}' has an 'auto', 'Function' or 'Object' type",
+                            param.name
+                        ));
+                    }
+                }
+                if !problems.is_empty() {
+                    self.error(
+                        field.value.span,
+                        codes::UNTYPED_FUNCTION_FIELD,
+                        format!(
+                            "Function field '{}' cannot be stored in an object: {}.",
+                            field.name,
+                            problems.join("; ")
+                        ),
+                        "Functions inside an object cannot use 'auto' types, 'Function' types, 'Object' types or variadic parameters ('...'); write concrete types instead, e.g. Function<Void>(Int n). If you need any of these, move the function into a module, where signatures with 'auto' are allowed.",
+                    );
+                }
+            }
+            _ => self.error(
+                field.value.span,
+                codes::FUNCTION_FIELD_NOT_LAMBDA,
+                format!("Function field '{}' must be written as a lambda.", field.name),
+                "Write the function in place: Function<Void> run: Function<Void>() { ... }.",
+            ),
+        }
+    }
+
+    /// `vector::push(items, value)` and friends: the value must respect the
+    /// bounds of the list's element type.
+    fn check_vector_call(&mut self, callee: &Expr, arg_exprs: &[Option<&Expr>]) {
+        let ExprKind::Path(parts) = &callee.kind else {
+            return;
+        };
+        if parts.len() != 2 || parts[0] != "vector" {
+            return;
+        }
+        let Some(Some(target)) = arg_exprs.first() else {
+            return;
+        };
+        let Some(declared) = self.type_of_place(target) else {
+            return;
+        };
+        let element = match strip_preparing(declared).kind {
+            TypeKind::Array(inner, _) | TypeKind::Vector(inner) => strip_preparing(*inner),
+            _ => return,
+        };
+        match parts[1].as_str() {
+            "push" | "insert" => {
+                let index = if parts[1] == "push" { 1 } else { 2 };
+                if let Some(Some(item)) = arg_exprs.get(index) {
+                    self.check_value(&element, item);
+                }
+            }
+            "extend" => {
+                if let Some(Some(other)) = arg_exprs.get(1) {
+                    if let ExprKind::Array(items) = &other.kind {
+                        for item in items {
+                            self.check_value(&element, item);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn check_float(&mut self, min: Option<f64>, max: Option<f64>, value: &Expr) {
+        let Some(found) = float_of(value) else {
+            return;
+        };
+        let below = min.map_or(false, |m| found < m);
+        let above = max.map_or(false, |m| found > m);
+        if below || above {
+            self.error(
+                value.span,
+                codes::OUT_OF_RANGE,
+                format!(
+                    "Value {} is outside the allowed range [{}, {}].",
+                    found,
+                    float_bound_text(min, "-inf"),
+                    float_bound_text(max, "inf")
+                ),
+                "Use a value inside the declared bounds or widen the type bounds.",
+            );
+        }
+    }
+
+    /// The declared type of what an assignment target holds, when it is a
+    /// variable or an element of a list variable.
+    fn type_of_place(&self, target: &Expr) -> Option<TypeExpr> {
+        match &target.kind {
+            ExprKind::Ident(name) => {
+                let id = self.lookup(name)?;
+                self.syms[id].type_expr.clone().map(strip_preparing)
+            }
+            ExprKind::Index(base, _) => {
+                let base_ty = strip_preparing(self.type_of_place(base)?);
+                match base_ty.kind {
+                    TypeKind::Array(inner, _) | TypeKind::Vector(inner) => Some(strip_preparing(*inner)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
     fn check_fit(&mut self, target: Option<(i64, i64)>, value: &Expr) {
         let Some((low, high)) = target else {
             return;
@@ -1654,6 +2094,9 @@ impl<'a> Analyzer<'a> {
             _ => {
                 let wanted = self.expr(target);
                 self.expect_assignable(&wanted, &found, value.span);
+                if let Some(declared) = self.type_of_place(target) {
+                    self.check_value(&declared, value);
+                }
                 if let Some(id) = self.root_symbol(target) {
                     if self.syms[id].is_const {
                         self.error(
@@ -1685,8 +2128,13 @@ impl<'a> Analyzer<'a> {
         } else {
             let wanted = self.sym_ty(id);
             self.expect_assignable(&wanted, found, value_span);
-            let bounds = self.syms[id].bounds;
-            self.check_fit(bounds, value);
+            match self.syms[id].type_expr.clone() {
+                Some(declared) => self.check_value(&declared, value),
+                None => {
+                    let bounds = self.syms[id].bounds;
+                    self.check_fit(bounds, value);
+                }
+            }
         }
         self.init.set.insert(id);
         if self.syms[id].track {
@@ -2253,7 +2701,7 @@ impl<'a> Analyzer<'a> {
                 }
                 let places: Vec<Option<&Expr>> = args.iter().map(Some).collect();
                 self.check_call_effects(callee, &places, expr.span);
-                self.call(callee, tys, expr.span)
+                self.call(callee, tys, &places, expr.span)
             }
             ExprKind::Member(base, name) => self.member(base, name, expr.span),
             ExprKind::Index(base, index) => {
@@ -2296,22 +2744,38 @@ impl<'a> Analyzer<'a> {
             }
             ExprKind::Object(fields) => {
                 let mut resolved = Vec::new();
+                let mut seen: HashSet<&str> = HashSet::new();
                 for field in fields {
+                    if !seen.insert(field.name.as_str()) {
+                        self.error(
+                            field.value.span,
+                            codes::DUPLICATE_FIELD,
+                            format!("Object field '{}' is declared twice.", field.name),
+                            "Remove or rename one of the fields.",
+                        );
+                    }
                     let found = self.expr(&field.value);
                     let declared = self.resolve_closed(&field.ty);
                     let ty = if matches!(field.ty.kind, TypeKind::Auto) {
                         found
                     } else {
                         self.expect_assignable(&declared, &found, field.value.span);
-                        declared
+                        self.check_value(&field.ty, &field.value);
+                        match (&declared, &found) {
+                            (Ty::Function(ret, _), Ty::Function(_, id)) => Ty::Function(ret.clone(), *id),
+                            _ => declared,
+                        }
                     };
+                    if matches!(ty, Ty::Function(..)) {
+                        self.check_function_field(field);
+                    }
                     resolved.push((field.name.clone(), ty));
                 }
                 let ty = Ty::Object(resolved);
                 self.res.object_types.insert((self.file, expr.span), ty.clone());
                 ty
             }
-            ExprKind::Lambda(lambda) => self.lambda_body(lambda),
+            ExprKind::Lambda(lambda) => self.lambda_body(lambda, expr.span),
             ExprKind::InlineIf { conds, otherwise } => {
                 for cond in conds {
                     self.expr(cond);
@@ -2360,6 +2824,9 @@ impl<'a> Analyzer<'a> {
             }
             return Ty::Int;
         }
+        if builtin_constant(name).is_some() {
+            return Ty::Int;
+        }
         let Some(id) = self.lookup(name) else {
             self.undefined(name, span);
             return Ty::Unknown;
@@ -2397,6 +2864,7 @@ impl<'a> Analyzer<'a> {
             return None;
         }
         let (module, member) = (&parts[0], &parts[1]);
+        self.used_modules.insert(module.clone());
         if !self.visible.contains(module) || !self.modules.contains_key(module) {
             self.error(
                 expr.span,
@@ -2633,52 +3101,100 @@ impl<'a> Analyzer<'a> {
                 }
             },
             ExprKind::Path(_) => self.resolve_path(callee),
+            ExprKind::Local(name) => {
+                let id = self
+                    .current_module
+                    .as_ref()
+                    .and_then(|m| self.modules.get(m))
+                    .and_then(|info| info.local.get(name).copied());
+                if id.is_none() {
+                    self.error(
+                        callee.span,
+                        codes::UNDEFINED_NAME,
+                        format!("'local {}' is not defined in this module.", name),
+                        "'local' can only be used inside a module with a 'local' block.",
+                    );
+                }
+                id
+            }
             _ => None,
         }
     }
 
-    fn call(&mut self, callee: &Expr, args: Vec<(Ty, Span, Option<(i64, i64)>)>, span: Span) -> Ty {
+    fn call(
+        &mut self,
+        callee: &Expr,
+        args: Vec<(Ty, Span, Option<(i64, i64)>)>,
+        arg_exprs: &[Option<&Expr>],
+        span: Span,
+    ) -> Ty {
         if let ExprKind::Member(base, name) = &callee.kind {
             if matches!(&base.kind, ExprKind::Ident(root) if root == "__exposed") {
                 self.exposed(name, callee.span);
                 return Ty::Unknown;
             }
         }
-        let is_named = matches!(callee.kind, ExprKind::Ident(_) | ExprKind::Path(_));
+        self.check_vector_call(callee, arg_exprs);
+        let is_named = matches!(
+            callee.kind,
+            ExprKind::Ident(_) | ExprKind::Path(_) | ExprKind::Local(_)
+        );
         if !is_named {
             let found = self.expr(callee);
-            return match found {
-                Ty::Function(ret) => *ret,
-                Ty::Unknown => Ty::Unknown,
-                other => {
-                    self.error(
-                        span,
-                        codes::NOT_CALLABLE,
-                        format!("{} is not callable.", other.name()),
-                        "",
-                    );
-                    Ty::Unknown
-                }
-            };
+            return self.call_value(found, args, arg_exprs, span);
         }
         let Some(id) = self.callee_symbol(callee) else {
             return Ty::Unknown;
         };
         let Some(sig) = self.syms[id].sig.clone() else {
-            return match self.sym_ty(id) {
-                Ty::Function(ret) => *ret,
-                Ty::Unknown => Ty::Unknown,
-                other => {
-                    self.error(
-                        span,
-                        codes::NOT_CALLABLE,
-                        format!("{} is not callable.", other.name()),
-                        "",
-                    );
-                    Ty::Unknown
-                }
-            };
+            let found = self.sym_ty(id);
+            return self.call_value(found, args, arg_exprs, span);
         };
+        self.call_with_sig(sig, args, arg_exprs, span)
+    }
+
+    /// Calls something that is only known as a value: a function stored in an
+    /// object or a variable. When it came from a lambda, the lambda's
+    /// parameters are checked like those of a declared function.
+    fn call_value(
+        &mut self,
+        found: Ty,
+        args: Vec<(Ty, Span, Option<(i64, i64)>)>,
+        arg_exprs: &[Option<&Expr>],
+        span: Span,
+    ) -> Ty {
+        match found {
+            Ty::Function(ret, id) => {
+                let lambda = id.0.and_then(|key| self.res.lambdas.get(&key).cloned());
+                match lambda {
+                    Some(lambda) => {
+                        let sig = self.sig_of(&lambda.params, (*ret).clone(), RetRule::Fixed);
+                        self.call_with_sig(sig, args, arg_exprs, span);
+                        *ret
+                    }
+                    None => *ret,
+                }
+            }
+            Ty::Unknown => Ty::Unknown,
+            other => {
+                self.error(
+                    span,
+                    codes::NOT_CALLABLE,
+                    format!("{} is not callable.", other.name()),
+                    "",
+                );
+                Ty::Unknown
+            }
+        }
+    }
+
+    fn call_with_sig(
+        &mut self,
+        sig: Sig,
+        args: Vec<(Ty, Span, Option<(i64, i64)>)>,
+        arg_exprs: &[Option<&Expr>],
+        span: Span,
+    ) -> Ty {
         let variadic = sig.params.last().map_or(false, |p| p.variadic);
         let fixed = sig.params.len() - usize::from(variadic);
         let required = sig.params[..fixed]
@@ -2727,6 +3243,11 @@ impl<'a> Analyzer<'a> {
                         ),
                         "Narrow the argument or widen the parameter bounds.",
                     );
+                }
+            }
+            if param.bounds.is_none() {
+                if let Some(Some(arg_expr)) = arg_exprs.get(index) {
+                    self.check_value(&param.type_expr, arg_expr);
                 }
             }
         }
@@ -2803,7 +3324,7 @@ impl<'a> Analyzer<'a> {
                 let ty = self.expr(arg);
                 tys.push((ty, arg.span, self.range_of(arg)));
             }
-            acc = self.call(callee, tys, stage.span);
+            acc = self.call(callee, tys, &places, stage.span);
         }
         acc
     }
