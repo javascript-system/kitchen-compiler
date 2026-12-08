@@ -48,6 +48,10 @@ pub mod codes {
     pub const ITERATION_MUTATION: &str = "E2027";
     pub const ALIASED_ARGUMENT: &str = "E2028";
     pub const INVALID_WATCH_TARGET: &str = "E2029";
+    pub const INVALID_BOUNDS: &str = "E2030";
+    pub const DUPLICATE_FIELD: &str = "E2031";
+    pub const UNTYPED_FUNCTION_FIELD: &str = "E2032";
+    pub const FUNCTION_FIELD_NOT_LAMBDA: &str = "E2033";
     pub const FILE_NOT_FOUND: &str = "E3001";
     pub const CIRCULAR_DEPENDENCY: &str = "E3002";
     pub const UNKNOWN_SYS_MODULE: &str = "E3003";
@@ -61,6 +65,8 @@ pub mod codes {
     pub const IGNORED_SKIP: &str = "W2002";
     pub const UNUSED_VARIABLE: &str = "W2003";
     pub const UNREACHABLE_CODE: &str = "W2004";
+    pub const UNUSED_USE: &str = "W2005";
+    pub const UNUSED_IMPORT: &str = "W2006";
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -155,17 +161,6 @@ impl Diagnostics {
         tip: &str,
     ) {
         self.report(Severity::Error, file, span, code, message.into(), tip);
-    }
-
-    pub fn warning(
-        &mut self,
-        file: usize,
-        span: Span,
-        code: &'static str,
-        message: impl Into<String>,
-        tip: &str,
-    ) {
-        self.report(Severity::Warning, file, span, code, message.into(), tip);
     }
 
     pub fn error_count(&self) -> usize {
