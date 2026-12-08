@@ -21,12 +21,16 @@ OPTIONS:
     -o <path>                      Output executable path (default: ./<name>)
     -cpp                           Keep the generated C++ file next to the output
     --asm                          Also emit assembly (.s) next to the output
+    -ib                            Ignore Binary: emit only the --asm and/or -cpp files,
+                                   without building the executable (needs --asm or -cpp)
     -O0 | -O1 | -O2 | -O3 | -Os    Optimization level (default: -O2)
     --using <compiler> <version>   Force a compiler: g++, gcc or clang (version or 'auto')
     --check                        Run every stage except code generation and the C++ compiler
     --verbose                      Print every compilation stage and compiler logs
     -v, --version                  Print the compiler version
     -h, --help, help               Print this message
+
+Chetoo is thrilled you installed Kitchen! Now let's turn cold pizza into hot code.
 ";
 
 struct Options {
@@ -34,6 +38,7 @@ struct Options {
     output: Option<PathBuf>,
     keep_cpp: bool,
     emit_asm: bool,
+    ignore_binary: bool,
     optimization: String,
     verbose: bool,
     check: bool,
@@ -51,6 +56,7 @@ fn parse_args(args: &[String]) -> Result<Action, String> {
     let mut output = None;
     let mut keep_cpp = false;
     let mut emit_asm = false;
+    let mut ignore_binary = false;
     let mut optimization = "2".to_string();
     let mut verbose = false;
     let mut check = false;
@@ -66,6 +72,7 @@ fn parse_args(args: &[String]) -> Result<Action, String> {
             "-v" | "--version" => return Ok(Action::Version),
             "-cpp" => keep_cpp = true,
             "--asm" => emit_asm = true,
+            "-ib" => ignore_binary = true,
             "--verbose" => verbose = true,
             "--check" => check = true,
             "-o" => {
@@ -98,11 +105,15 @@ fn parse_args(args: &[String]) -> Result<Action, String> {
         index += 1;
     }
     let input = input.ok_or("no input file was given")?;
+    if ignore_binary && !keep_cpp && !emit_asm {
+        return Err("-ib (Ignore Binary) can only be used together with --asm or -cpp".to_string());
+    }
     Ok(Action::Build(Options {
         input,
         output,
         keep_cpp,
         emit_asm,
+        ignore_binary,
         optimization,
         verbose,
         check,
@@ -183,6 +194,11 @@ fn build(options: &Options) -> Result<(), ()> {
     }
     log(options, &format!("wrote {}", cpp_path.display()));
 
+    if options.ignore_binary && !options.emit_asm {
+        println!("C++ written to {}", cpp_path.display());
+        return Ok(());
+    }
+
     let result = compile(options, &cpp_path, &output, &output_dir, &stem);
     if !options.keep_cpp {
         let _ = std::fs::remove_dir_all(&cpp_dir);
@@ -219,12 +235,16 @@ fn compile(
         output,
         optimization: &options.optimization,
         assembly,
+        skip_binary: options.ignore_binary,
         verbose: options.verbose,
     };
     log(options, &format!("compiling with {}", tool.program));
     match cc::build(&tool, &request) {
         Ok(()) => {
-            println!("Built {}", output.display());
+            match (&request.assembly, options.ignore_binary) {
+                (Some(path), true) => println!("Assembly written to {}", path.display()),
+                _ => println!("Built {}", output.display()),
+            }
             Ok(())
         }
         Err(message) => {
