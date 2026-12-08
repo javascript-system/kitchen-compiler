@@ -19,6 +19,8 @@ pub struct BuildRequest<'a> {
     pub output: &'a Path,
     pub optimization: &'a str,
     pub assembly: Option<PathBuf>,
+    /// `-ib`: produce only the assembly, never the executable.
+    pub skip_binary: bool,
     pub verbose: bool,
 }
 
@@ -158,7 +160,9 @@ fn run(tool: &Toolchain, args: &[String], request: &BuildRequest) -> Result<(), 
 }
 
 pub fn build(tool: &Toolchain, request: &BuildRequest) -> Result<(), String> {
-    run(tool, &arguments(tool, request, false), request)?;
+    if !request.skip_binary {
+        run(tool, &arguments(tool, request, false), request)?;
+    }
     if request.assembly.is_some() {
         run(tool, &arguments(tool, request, true), request)?;
     }
