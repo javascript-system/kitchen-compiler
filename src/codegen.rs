@@ -1089,7 +1089,7 @@ impl<'a> Gen<'a> {
             Ty::Char => "char".to_string(),
             Ty::Str => "kc::String".to_string(),
             Ty::Void => "void".to_string(),
-            Ty::Unknown | Ty::Function(_) => "auto".to_string(),
+            Ty::Unknown | Ty::Function(..) => "auto".to_string(),
             Ty::Array(inner, size) => {
                 let inner = self.ty_text(inner);
                 if inner == "auto" {
@@ -1111,11 +1111,35 @@ impl<'a> Gen<'a> {
             Ty::Object(fields) => {
                 let mut resolved = Vec::new();
                 for (name, ty) in fields {
-                    resolved.push((name.clone(), self.ty_text(ty)));
+                    resolved.push((name.clone(), self.field_text(ty)));
                 }
                 self.object_struct(&resolved)
             }
         }
+    }
+
+    /// The C++ type of an object member. Functions cannot be `auto` there, so
+    /// they become `std::function` built from the lambda that defined them.
+    fn field_text(&mut self, ty: &Ty) -> String {
+        match ty {
+            Ty::Function(_, id) => {
+                let lambda = id.0.and_then(|key| self.sema.lambdas.get(&key).cloned());
+                match lambda {
+                    Some(lambda) => self.field_fn_text(&lambda),
+                    None => "auto".to_string(),
+                }
+            }
+            other => self.ty_text(other),
+        }
+    }
+
+    fn field_fn_text(&mut self, lambda: &Lambda) -> String {
+        let mut params = Vec::new();
+        for param in &lambda.params {
+            let reference = if param.ty.is_ref { "&" } else { "" };
+            params.push(format!("{}{}", self.type_text(&param.ty), reference));
+        }
+        format!("std::function<{}({})>", self.type_text(&lambda.ret), params.join(", "))
     }
 
     fn decl_type(&mut self, ty: &TypeExpr, name_span: crate::diagnostics::Span) -> String {
@@ -1204,10 +1228,11 @@ impl<'a> Gen<'a> {
 
     fn arg(&mut self, expr: &Expr) -> String {
         let text = self.expr(expr);
-        if is_lvalue(expr) {
+        let checked = self.checked(expr, text.clone());
+        if is_lvalue(expr) && checked == text {
             text
         } else {
-            format!("kc::lv({})", text)
+            format!("kc::lv({})", checked)
         }
     }
 
@@ -1789,6 +1814,9 @@ impl<'a> Gen<'a> {
     }
 
     fn ident(&self, name: &str) -> String {
+        if let Some((text, _)) = crate::sema::builtin_constant(name) {
+            return text.to_string();
+        }
         if name == "__index" {
             if let Some(Some(found)) = self.repeat_idx.iter().rev().find(|entry| entry.is_some()) {
                 return found.clone();
@@ -1823,8 +1851,9 @@ impl<'a> Gen<'a> {
         let mut layout = Vec::new();
         let mut values = Vec::new();
         for (index, field) in fields.iter().enumerate() {
-            let ty = match (&field.ty.kind, resolved.get(index)) {
-                (TypeKind::Auto, Some((_, found))) => self.ty_text(found),
+            let ty = match (&field.ty.kind, resolved.get(index), &field.value.kind) {
+                (TypeKind::Function(_), _, ExprKind::Lambda(lambda)) => self.field_fn_text(lambda),
+                (TypeKind::Auto, Some((_, found)), _) => self.field_text(found),
                 _ => self.type_text(&field.ty),
             };
             values.push(self.value_for(&ty, &field.value));
