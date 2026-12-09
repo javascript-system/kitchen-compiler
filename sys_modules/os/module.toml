@@ -1,3 +1,42 @@
 cpp = "file.cpp"
-include = ["cstdio", "cstdlib", "iostream", "string", "thread"]
-expose = ["env", "hasEnv", "setEnv", "platform", "cpuCount", "run", "capture"]
+include = [
+    "chrono",
+    "cstdint",
+    "cstdio",
+    "cstdlib",
+    "filesystem",
+    "iostream",
+    "sstream",
+    "string",
+    "thread",
+    "vector"
+]
+expose = [
+    "env",
+    "envOr",
+    "hasEnv",
+    "setEnv",
+    "unsetEnv",
+    "envKeys",
+    "platform",
+    "arch",
+    "endianness",
+    "cpuCount",
+    "hostname",
+    "username",
+    "uptimeMs",
+    "cwd",
+    "chdir",
+    "homeDir",
+    "tempDir",
+    "exePath",
+    "pathSep",
+    "pathJoin",
+    "pathNormalize",
+    "pid",
+    "ppid",
+    "which",
+    "run",
+    "capture",
+    "quit"
+]
