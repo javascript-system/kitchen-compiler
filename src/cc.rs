@@ -83,6 +83,30 @@ fn msvc_optimization(level: &str) -> &'static str {
     }
 }
 
+/// Flags that let the linker discard everything the program never uses.
+/// They only apply when linking, so the emitted assembly stays readable.
+fn gnu_size_flags(optimization: &str) -> Vec<String> {
+    let mut flags: Vec<String> = vec![
+        "-ffunction-sections".into(),
+        "-fdata-sections".into(),
+    ];
+    if cfg!(target_os = "macos") {
+        flags.push("-Wl,-dead_strip".into());
+        return flags;
+    }
+    flags.push("-Wl,--gc-sections".into());
+    flags.push("-Wl,--as-needed".into());
+    if cfg!(target_os = "linux") {
+        flags.push("-Wl,--build-id=none".into());
+        flags.push("-Wl,--hash-style=gnu".into());
+    }
+    // Strip symbols, except at -O0 where the person is probably debugging.
+    if optimization != "0" {
+        flags.push("-s".into());
+    }
+    flags
+}
+
 fn arguments(tool: &Toolchain, request: &BuildRequest, assembly: bool) -> Vec<String> {
     let source = request.source.to_string_lossy().to_string();
     let output = request.output.to_string_lossy().to_string();
@@ -91,6 +115,7 @@ fn arguments(tool: &Toolchain, request: &BuildRequest, assembly: bool) -> Vec<St
             let mut args = vec![
                 "-std=c++17".to_string(),
                 format!("-O{}", request.optimization),
+                "-fno-ident".to_string(),
             ];
             match (&request.assembly, assembly) {
                 (Some(path), true) => {
@@ -99,6 +124,7 @@ fn arguments(tool: &Toolchain, request: &BuildRequest, assembly: bool) -> Vec<St
                     args.push(path.to_string_lossy().to_string());
                 }
                 _ => {
+                    args.extend(gnu_size_flags(request.optimization));
                     args.push("-o".to_string());
                     args.push(output);
                 }
@@ -121,50 +147,20 @@ fn arguments(tool: &Toolchain, request: &BuildRequest, assembly: bool) -> Vec<St
                     args.push("/FAs".to_string());
                     args.push(format!("/Fa{}", path.to_string_lossy()));
                     args.push(format!("/Fo{}", object.to_string_lossy()));
+                    args.push(source);
                 }
-                _ => args.push(format!("/Fe:{}", output)),
+                _ => {
+                    args.push("/Gy".to_string()); // function-level linking
+                    args.push("/Gw".to_string()); // globals in COMDATs
+                    args.push(format!("/Fe:{}", output));
+                    args.push(source);
+                    // Linker options must come after the source file.
+                    args.push("/link".to_string());
+                    args.push("/OPT:REF".to_string());
+                    args.push("/OPT:ICF".to_string());
+                }
             }
-            args.push(source);
             args
         }
     }
-}
-
-fn run(tool: &Toolchain, args: &[String], request: &BuildRequest) -> Result<(), String> {
-    if request.verbose {
-        eprintln!("[kc] {} {}", tool.program, args.join(" "));
-    }
-    let result = Command::new(&tool.program)
-        .args(args)
-        .output()
-        .map_err(|error| format!("Could not run '{}': {}.", tool.program, error))?;
-    if result.status.success() {
-        return Ok(());
-    }
-    let file_name = request
-        .source
-        .file_name()
-        .map(|name| name.to_string_lossy().to_string())
-        .unwrap_or_default();
-    let mut message = format!("Failed to compile {} with {}.", file_name, tool.program);
-    if request.verbose {
-        message.push_str(&format!(
-            "\n{}{}",
-            String::from_utf8_lossy(&result.stdout),
-            String::from_utf8_lossy(&result.stderr)
-        ));
-    } else {
-        message.push_str("\nRun again with --verbose to see the compiler output.");
-    }
-    Err(message)
-}
-
-pub fn build(tool: &Toolchain, request: &BuildRequest) -> Result<(), String> {
-    if !request.skip_binary {
-        run(tool, &arguments(tool, request, false), request)?;
-    }
-    if request.assembly.is_some() {
-        run(tool, &arguments(tool, request, true), request)?;
-    }
-    Ok(())
 }
