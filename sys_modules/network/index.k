@@ -1,6 +1,11 @@
-main module buffer {
+main module network {
     recipe lastError[String res] {
         res = __exposed.lastError();
+        deliver;
+    }
+
+    recipe errorKind[String res] {
+        res = __exposed.errorKind();
         deliver;
     }
 
@@ -8,361 +13,314 @@ main module buffer {
         __exposed.clearError();
     }
 
-    recipe isValid[Bool res] {
-        res = __exposed.isValid();
+    recipe tlsAvailable[Bool res] {
+        res = __exposed.tlsAvailable();
         deliver;
     }
 
-    recipe readFile[String res] (String& path) {
-        res = __exposed.readFile(path);
+    recipe tlsLibrary[String res] {
+        res = __exposed.tlsLibrary();
         deliver;
     }
 
-    recipe writeFile[Bool res] (String& path, String& data) {
-        res = __exposed.writeFile(path, data);
+    recipe urlEncode[String res] (String& text) {
+        res = __exposed.urlEncode(text);
         deliver;
     }
 
-    recipe appendFile[Bool res] (String& path, String& data) {
-        res = __exposed.appendFile(path, data);
+    recipe urlDecode[String res] (String& text) {
+        res = __exposed.urlDecode(text);
         deliver;
     }
 
-    recipe readRange[String res] (String& path, Int& offset, Int& length) {
-        res = __exposed.readRange(path, offset, length);
+    recipe urlPart[String res] (String& url, String& part) {
+        res = __exposed.urlPart(url, part);
         deliver;
     }
 
-    recipe writeAt[Bool res] (String& path, Int& offset, String& data) {
-        res = __exposed.writeAt(path, offset, data);
+    recipe resolveUrl[String res] (String& base, String& reference) {
+        res = __exposed.resolveUrl(base, reference);
         deliver;
     }
 
-    recipe truncateFile[Bool res] (String& path, Int& size) {
-        res = __exposed.truncateFile(path, size);
+    recipe buildQuery[String res] (Vector<String>& names, Vector<String>& values) {
+        res = __exposed.buildQuery(names, values);
         deliver;
     }
 
-    recipe fileSize[Int res] (String& path) {
-        res = __exposed.fileSize(path);
+    recipe newRequest[Int res] (String& method, String& url) {
+        res = __exposed.newRequest(method, url);
         deliver;
     }
 
-    recipe open[Int res] (String& path, String& mode = "r") {
-        res = __exposed.open(path, mode);
-        deliver;
+    func setHeader(Int& request, String& name, String& value) {
+        __exposed.setHeader(request, name, value);
     }
 
-    recipe close[Bool res] (Int& file) {
-        res = __exposed.close(file);
-        deliver;
+    func addHeader(Int& request, String& name, String& value) {
+        __exposed.addHeader(request, name, value);
     }
 
-    recipe isOpen[Bool res] (Int& file) {
-        res = __exposed.isOpen(file);
-        deliver;
+    func setBody(Int& request, String& data) {
+        __exposed.setBody(request, data);
     }
 
-    recipe read[String res] (Int& file, Int& count) {
-        res = __exposed.read(file, count);
-        deliver;
+    func setBodyFile(Int& request, String& path) {
+        __exposed.setBodyFile(request, path);
     }
 
-    recipe readLine[String res] (Int& file) {
-        res = __exposed.readLine(file);
-        deliver;
+    func setOutputFile(Int& request, String& path) {
+        __exposed.setOutputFile(request, path);
     }
 
-    recipe write[Int res] (Int& file, String& data) {
-        res = __exposed.write(file, data);
-        deliver;
+    func setQuery(Int& request, String& name, String& value) {
+        __exposed.setQuery(request, name, value);
     }
 
-    recipe seek[Bool res] (Int& file, Int& offset, Int& whence = 0) {
-        res = __exposed.seek(file, offset, whence);
-        deliver;
+    func setTimeout(Int& request, Int& ms) {
+        __exposed.setTimeout(request, ms);
     }
 
-    recipe tell[Int res] (Int& file) {
-        res = __exposed.tell(file);
-        deliver;
+    func setConnectTimeout(Int& request, Int& ms) {
+        __exposed.setConnectTimeout(request, ms);
     }
 
-    recipe flush[Bool res] (Int& file) {
-        res = __exposed.flush(file);
-        deliver;
+    func setMaxRedirects(Int& request, Int& count) {
+        __exposed.setMaxRedirects(request, count);
     }
 
-    recipe atEnd[Bool res] (Int& file) {
-        res = __exposed.atEnd(file);
-        deliver;
+    func setMaxBodySize(Int& request, Int& bytes) {
+        __exposed.setMaxBodySize(request, bytes);
     }
 
-    recipe sizeOf[Int res] (Int& file) {
-        res = __exposed.sizeOf(file);
-        deliver;
+    func setVerifyTls(Int& request, Bool& verify) {
+        __exposed.setVerifyTls(request, verify);
     }
 
-    recipe truncate[Bool res] (Int& file, Int& size) {
-        res = __exposed.truncate(file, size);
-        deliver;
+    func setCaFile(Int& request, String& path) {
+        __exposed.setCaFile(request, path);
     }
 
-    recipe exists[Bool res] (String& path) {
-        res = __exposed.exists(path);
-        deliver;
+    func setBasicAuth(Int& request, String& user, String& password) {
+        __exposed.setBasicAuth(request, user, password);
     }
 
-    recipe isFile[Bool res] (String& path) {
-        res = __exposed.isFile(path);
-        deliver;
+    func setBearer(Int& request, String& token) {
+        __exposed.setBearer(request, token);
     }
 
-    recipe isDir[Bool res] (String& path) {
-        res = __exposed.isDir(path);
+    recipe sendRequest[Int res] (Int& request) {
+        res = __exposed.sendRequest(request);
         deliver;
     }
 
-    recipe remove[Bool res] (String& path) {
-        res = __exposed.remove(path);
-        deliver;
+    func releaseRequest(Int& request) {
+        __exposed.releaseRequest(request);
     }
 
-    recipe removeAll[Int res] (String& path) {
-        res = __exposed.removeAll(path);
+    recipe get[Int res] (String& url) {
+        res = __exposed.get(url);
         deliver;
     }
 
-    recipe rename[Bool res] (String& source, String& target) {
-        res = __exposed.rename(source, target);
+    recipe head[Int res] (String& url) {
+        res = __exposed.head(url);
         deliver;
     }
 
-    recipe copy[Bool res] (String& source, String& target, Bool& overwrite = false) {
-        res = __exposed.copy(source, target, overwrite);
+    recipe del[Int res] (String& url) {
+        res = __exposed.del(url);
         deliver;
     }
 
-    recipe makeDir[Bool res] (String& path) {
-        res = __exposed.makeDir(path);
+    recipe post[Int res] (String& url, String& data, String& contentType = "application/octet-stream") {
+        res = __exposed.post(url, data, contentType);
         deliver;
     }
 
-    recipe listDir[Vector<String> res] (String& path) {
-        res = __exposed.listDir(path);
+    recipe put[Int res] (String& url, String& data, String& contentType = "application/octet-stream") {
+        res = __exposed.put(url, data, contentType);
         deliver;
     }
 
-    recipe walkDir[Vector<String> res] (String& path) {
-        res = __exposed.walkDir(path);
+    recipe patch[Int res] (String& url, String& data, String& contentType = "application/octet-stream") {
+        res = __exposed.patch(url, data, contentType);
         deliver;
     }
 
-    recipe tempPath[String res] (String& prefix = "kc_") {
-        res = __exposed.tempPath(prefix);
+    recipe fetch[Int res] (String& method, String& url, Vector<String>& headerLines, String& data) {
+        res = __exposed.fetch(method, url, headerLines, data);
         deliver;
     }
 
-    recipe makeTempFile[String res] (String& prefix = "kc_") {
-        res = __exposed.makeTempFile(prefix);
+    recipe download[Int res] (String& url, String& path) {
+        res = __exposed.download(url, path);
         deliver;
     }
 
-    recipe makeTempDir[String res] (String& prefix = "kc_") {
-        res = __exposed.makeTempDir(prefix);
+    recipe status[Int res] (Int& response) {
+        res = __exposed.status(response);
         deliver;
     }
 
-    recipe absolutePath[String res] (String& path) {
-        res = __exposed.absolutePath(path);
+    recipe statusText[String res] (Int& response) {
+        res = __exposed.statusText(response);
         deliver;
     }
 
-    recipe normalizePath[String res] (String& path) {
-        res = __exposed.normalizePath(path);
+    recipe isSuccess[Bool res] (Int& response) {
+        res = __exposed.isSuccess(response);
         deliver;
     }
 
-    recipe modifiedTime[Int res] (String& path) {
-        res = __exposed.modifiedTime(path);
+    recipe body[String res] (Int& response) {
+        res = __exposed.body(response);
         deliver;
     }
 
-    recipe permissions[Int res] (String& path) {
-        res = __exposed.permissions(path);
+    recipe bodySize[Int res] (Int& response) {
+        res = __exposed.bodySize(response);
         deliver;
     }
 
-    recipe setPermissions[Bool res] (String& path, Int& mode) {
-        res = __exposed.setPermissions(path, mode);
+    recipe header[String res] (Int& response, String& name) {
+        res = __exposed.header(response, name);
         deliver;
     }
 
-    recipe joinPath[String res] (Vector<String>& parts) {
-        res = __exposed.joinPath(parts);
+    recipe headerValues[Vector<String> res] (Int& response, String& name) {
+        res = __exposed.headerValues(response, name);
         deliver;
     }
 
-    recipe fileName[String res] (String& path) {
-        res = __exposed.fileName(path);
+    recipe hasHeader[Bool res] (Int& response, String& name) {
+        res = __exposed.hasHeader(response, name);
         deliver;
     }
 
-    recipe fileStem[String res] (String& path) {
-        res = __exposed.fileStem(path);
+    recipe headers[Vector<String> res] (Int& response) {
+        res = __exposed.headers(response);
         deliver;
     }
 
-    recipe extension[String res] (String& path) {
-        res = __exposed.extension(path);
+    recipe finalUrl[String res] (Int& response) {
+        res = __exposed.finalUrl(response);
         deliver;
     }
 
-    recipe parentPath[String res] (String& path) {
-        res = __exposed.parentPath(path);
+    recipe redirectCount[Int res] (Int& response) {
+        res = __exposed.redirectCount(response);
         deliver;
     }
 
-    recipe fromBytes[String res] (Vector<Int>& values) {
-        res = __exposed.fromBytes(values);
+    recipe elapsedMs[Int res] (Int& response) {
+        res = __exposed.elapsedMs(response);
         deliver;
     }
 
-    recipe toBytes[Vector<Int> res] (String& data) {
-        res = __exposed.toBytes(data);
-        deliver;
+    func releaseResponse(Int& response) {
+        __exposed.releaseResponse(response);
     }
 
-    recipe zeros[String res] (Int& count) {
-        res = __exposed.zeros(count);
+    recipe tcpConnect[Int res] (String& host, Int& port, Int& timeoutMs = 10000, Bool& tls = false) {
+        res = __exposed.tcpConnect(host, port, timeoutMs, tls);
         deliver;
     }
 
-    recipe repeatByte[String res] (Int& value, Int& count) {
-        res = __exposed.repeatByte(value, count);
+    recipe tcpSend[Int res] (Int& connection, String& data) {
+        res = __exposed.tcpSend(connection, data);
         deliver;
     }
 
-    recipe byteLength[Int res] (String& data) {
-        res = __exposed.byteLength(data);
+    recipe tcpReceive[String res] (Int& connection, Int& maxBytes = 65536, Int& timeoutMs = 5000) {
+        res = __exposed.tcpReceive(connection, maxBytes, timeoutMs);
         deliver;
     }
 
-    recipe byteAt[Int res] (String& data, Int& index) {
-        res = __exposed.byteAt(data, index);
+    recipe tcpReceiveLine[String res] (Int& connection, Int& timeoutMs = 5000) {
+        res = __exposed.tcpReceiveLine(connection, timeoutMs);
         deliver;
     }
 
-    func setByte(String& data, Int& index, Int& value) {
-        __exposed.setByte(data, index, value);
-    }
-
-    recipe slice[String res] (String& data, Int& start, Int& length) {
-        res = __exposed.slice(data, start, length);
+    recipe tcpIsOpen[Bool res] (Int& connection) {
+        res = __exposed.tcpIsOpen(connection);
         deliver;
     }
 
-    recipe find[Int res] (String& data, String& needle, Int& from = 0) {
-        res = __exposed.find(data, needle, from);
-        deliver;
+    func tcpClose(Int& connection) {
+        __exposed.tcpClose(connection);
     }
 
-    recipe compare[Int res] (String& a, String& b) {
-        res = __exposed.compare(a, b);
+    recipe startServer[Int res] (String& host, Int& port) {
+        res = __exposed.startServer(host, port);
         deliver;
     }
 
-    recipe reverseBytes[String res] (String& data) {
-        res = __exposed.reverseBytes(data);
+    recipe serverPort[Int res] (Int& server) {
+        res = __exposed.serverPort(server);
         deliver;
     }
 
-    recipe xorBytes[String res] (String& data, String& key) {
-        res = __exposed.xorBytes(data, key);
+    recipe acceptRequest[Int res] (Int& server, Int& timeoutMs) {
+        res = __exposed.acceptRequest(server, timeoutMs);
         deliver;
-    }
-
-    func insertBytes(String& data, Int& offset, String& bytes) {
-        __exposed.insertBytes(data, offset, bytes);
-    }
-
-    func eraseBytes(String& data, Int& offset, Int& count) {
-        __exposed.eraseBytes(data, offset, count);
-    }
-
-    func overwrite(String& data, Int& offset, String& bytes) {
-        __exposed.overwrite(data, offset, bytes);
-    }
-
-    func resize(String& data, Int& size, Int& fill = 0) {
-        __exposed.resize(data, size, fill);
     }
 
-    recipe readUInt[Int res] (String& data, Int& offset, Int& size, Bool& bigEndian = false) {
-        res = __exposed.readUInt(data, offset, size, bigEndian);
+    recipe requestMethod[String res] (Int& request) {
+        res = __exposed.requestMethod(request);
         deliver;
     }
 
-    recipe readInt[Int res] (String& data, Int& offset, Int& size, Bool& bigEndian = false) {
-        res = __exposed.readInt(data, offset, size, bigEndian);
+    recipe requestTarget[String res] (Int& request) {
+        res = __exposed.requestTarget(request);
         deliver;
-    }
-
-    func writeUInt(String& data, Int& offset, Int& size, Int& value, Bool& bigEndian = false) {
-        __exposed.writeUInt(data, offset, size, value, bigEndian);
     }
 
-    recipe packUInt[String res] (Int& value, Int& size, Bool& bigEndian = false) {
-        res = __exposed.packUInt(value, size, bigEndian);
+    recipe requestPath[String res] (Int& request) {
+        res = __exposed.requestPath(request);
         deliver;
     }
 
-    recipe readFloat[Float res] (String& data, Int& offset, Int& size = 8, Bool& bigEndian = false) {
-        res = __exposed.readFloat(data, offset, size, bigEndian);
+    recipe requestQuery[String res] (Int& request) {
+        res = __exposed.requestQuery(request);
         deliver;
-    }
-
-    func writeFloat(String& data, Int& offset, Int& size, Float& value, Bool& bigEndian = false) {
-        __exposed.writeFloat(data, offset, size, value, bigEndian);
     }
 
-    recipe packFloat[String res] (Float& value, Int& size = 8, Bool& bigEndian = false) {
-        res = __exposed.packFloat(value, size, bigEndian);
+    recipe requestParam[String res] (Int& request, String& name) {
+        res = __exposed.requestParam(request, name);
         deliver;
     }
 
-    recipe toHex[String res] (String& data, Bool& upper = false) {
-        res = __exposed.toHex(data, upper);
+    recipe requestHeader[String res] (Int& request, String& name) {
+        res = __exposed.requestHeader(request, name);
         deliver;
     }
 
-    recipe fromHex[String res] (String& text) {
-        res = __exposed.fromHex(text);
+    recipe requestHeaders[Vector<String> res] (Int& request) {
+        res = __exposed.requestHeaders(request);
         deliver;
     }
 
-    recipe toBase64[String res] (String& data, Bool& urlSafe = false) {
-        res = __exposed.toBase64(data, urlSafe);
+    recipe requestBody[String res] (Int& request) {
+        res = __exposed.requestBody(request);
         deliver;
     }
 
-    recipe fromBase64[String res] (String& text) {
-        res = __exposed.fromBase64(text);
+    recipe clientAddress[String res] (Int& request) {
+        res = __exposed.clientAddress(request);
         deliver;
     }
 
-    recipe crc32[Int res] (String& data) {
-        res = __exposed.crc32(data);
+    recipe respond[Bool res] (Int& request, Int& status, Vector<String>& headerLines, String& data) {
+        res = __exposed.respond(request, status, headerLines, data);
         deliver;
     }
 
-    recipe hexDump[String res] (String& data, Int& width = 16) {
-        res = __exposed.hexDump(data, width);
-        deliver;
+    func closeConnection(Int& request) {
+        __exposed.closeConnection(request);
     }
 
-    recipe isUtf8[Bool res] (String& data) {
-        res = __exposed.isUtf8(data);
-        deliver;
+    func stopServer(Int& server) {
+        __exposed.stopServer(server);
     }
 }
