@@ -1,4 +1,19 @@
 main module fs {
+    recipe realPath[String res] (String& path) {
+        res = __exposed.realPath(path);
+        deliver;
+    }
+
+    recipe isInside[Bool res] (String& base, String& path) {
+        res = __exposed.isInside(base, path);
+        deliver;
+    }
+
+    recipe canRead[Bool res] (String& path) {
+        res = __exposed.canRead(path);
+        deliver;
+    }
+
     recipe read[String res] (String& path) {
         res = __exposed.read(path);
         deliver;
