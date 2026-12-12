@@ -504,11 +504,23 @@ pub fn generate(loaded: &Loaded, sema: &SemaResult) -> String {
     if emitter.track_use {
         text.push_str("#define KC_TRACK_USAGE 1\n\n");
     }
+    // Everything except `main` lives in an anonymous namespace. That gives every
+    // function and global internal linkage, so the C++ compiler can drop whatever
+    // the program never calls (the unused parts of the runtime and of system
+    // modules) even when it only emits assembly with `-S`.
+    text.push_str("namespace {\n\n");
     text.push_str(RUNTIME);
     text.push('\n');
     for native in &loaded.natives {
-        text.push_str(&format!("// native module '{}'\n", native.name));
-        text.push_str(&native.source);
+        // The part of a native file before its first top-level `namespace`
+        // (`#include`s, `extern` declarations) must stay outside the anonymous
+        // namespace, so the block is closed and reopened around it. Reopening
+        // `namespace {` in the same file continues the same namespace.
+        let (preamble, body) = split_native(&native.source);
+        text.push_str(&format!("}}  // namespace\n\n// native module '{}'\n", native.name));
+        text.push_str(preamble);
+        text.push_str("\nnamespace {\n");
+        text.push_str(body);
         text.push('\n');
     }
     for definition in &emitter.structs {
@@ -521,8 +533,22 @@ pub fn generate(loaded: &Loaded, sema: &SemaResult) -> String {
     text.push('\n');
     text.push_str(&defs);
     text.push('\n');
+    text.push_str("}  // namespace\n\n");
     text.push_str(&emitter.entry_point());
     text
+}
+
+/// Splits a native C++ source into the code before its first top-level
+/// `namespace` line (includes, `extern` declarations) and the rest.
+fn split_native(source: &str) -> (&str, &str) {
+    let mut offset = 0;
+    for line in source.split_inclusive('\n') {
+        if line.starts_with("namespace ") || line.starts_with("namespace{") {
+            return (&source[..offset], &source[offset..]);
+        }
+        offset += line.len();
+    }
+    (source, "")
 }
 
 struct UuidGen {
