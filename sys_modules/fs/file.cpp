@@ -10,6 +10,28 @@ inline std::string error_text(const std::error_code& error) {
     return error.message();
 }
 
+kc::String realPath(const kc::String& path) {
+    std::error_code error;
+    auto full = stdfs::weakly_canonical(to_path(path), error);
+    if (error) return kc::String("");
+    return kc::String(full.string());
+}
+
+bool isInside(const kc::String& base, const kc::String& path) {
+    std::error_code error;
+    auto root = stdfs::weakly_canonical(to_path(base), error);
+    if (error) return false;
+    auto target = stdfs::weakly_canonical(to_path(path), error);
+    if (error) return false;
+    auto relative = target.lexically_relative(root);
+    return !relative.empty() && *relative.begin() != "..";
+}
+
+bool canRead(const kc::String& path) {
+    std::ifstream stream(path.data, std::ios::binary);
+    return static_cast<bool>(stream);
+}
+
 kc::String read(const kc::String& path) {
     std::ifstream stream(path.data, std::ios::binary);
     if (!stream) kc::fatal("cannot open '" + path.data + "' for reading");
